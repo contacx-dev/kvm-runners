@@ -1,0 +1,97 @@
+# kvm-runners example config. Copy it to /etc/kvm-runners/config.toml and check
+# it with: kvm-runners config validate
+#
+# You have to set host_id, [github], egress.uplink and [[pools]]. Everything else
+# shows its default and can be left out.
+
+host_id  = "bm01"                       # 1 to 12 characters from a-z and 0-9. Unique for each host,
+                                        #   because it goes into VM and runner names
+data_dir = "/var/lib/kvm-runners"
+
+[github]
+# Where runners register. Set org, or repo. Not both.
+org             = "my-org"              # organization runners
+# repo          = "my-user/my-repo"     # repository runners, e.g. for a private repo on a personal account
+
+# Public repos that may use these runners, as patterns on owner/name, such as
+# ["my-org/docs-*", "my-user/website"]. With [], no public repo may. A public repo
+# can let outsiders run code on your runners, for example through pull requests.
+allow_public_repos = []
+
+# How the service signs in. Set the three App fields, or token_path. Not both.
+app_id           = 123456               # GitHub App
+installation_id  = 7890123
+private_key_path = "/etc/kvm-runners/github-app.pem"
+# token_path     = "/etc/kvm-runners/github-token"   # a file that holds only a fine-grained PAT
+
+[upstream]
+repo                = "actions/runner-images"
+check_schedule      = "0 2 * * WED"     # 5-field cron. Upstream usually releases on Monday or Tuesday, UTC
+timezone            = "UTC"
+include_prereleases = false
+
+[build]
+cpus                 = 8
+memory_mb            = 16384
+timeout              = "6h"
+min_free_disk_gb     = 100              # checked before each build. An image can take up to 75 GiB
+keep_images          = 2                # the active image and one to roll back to
+max_attempts_per_tag = 3
+retry_after          = "24h"
+packer_bin           = "packer"
+runner_version       = "latest"         # or a fixed version of the runner agent, such as "2.339.1"
+profile              = "full"           # "minimal" skips the upstream tools. For development only
+
+[libvirt]
+uri          = "qemu:///system"
+network      = "kvm-runners"
+network_cidr = "10.211.0.0/22"          # IPv4. Choose a range that nothing else on your network uses
+bridge       = "kvmr0"                  # at most 15 characters. The host firewall matches this name
+
+# What VMs can reach over the network
+[egress]
+internet_only  = true                   # false lets jobs reach the LAN, VPNs and other internal networks, but
+                                        #   never this host. uplink, allow and block_extra are then unused
+uplink         = "eno1"                 # this host's internet interface: see `ip route show default`
+allow          = []                     # internal networks that VMs may still reach, such as "10.0.0.5/32"
+block_extra    = []                     # more networks to block, such as public ranges you use internally
+dns_forwarders = ["1.1.1.1", "8.8.8.8"] # [] uses this host's resolver, which may know internal names
+
+[[pools]]
+name            = "ubuntu24"
+image           = "ubuntu24"            # x64 hosts: ubuntu24 or ubuntu26
+                                        # arm64 hosts: ubuntu24-arm64 or ubuntu26-arm64
+size            = 4                     # how many VMs to keep running
+runner_group_id = 1                     # organization runners only. 1 is the Default group. Leave it out
+                                        #   with github.repo
+labels          = ["kvm"]               # the only labels the runners get: `runs-on: kvm` in a workflow.
+                                        #   Leave the Ubuntu version out, so a new image line needs no
+                                        #   workflow changes. On arm64, use one such as "kvm-arm64"
+vcpus           = 4
+memory_mb       = 16384
+disk_gb         = 100                   # at least 75
+swap_gb         = 4
+
+[vm]
+register_timeout    = "10m"             # a VM's runner must be online within this time
+idle_recycle_after  = "24h"             # replace a VM that has had no job for this long
+max_lifetime        = "72h"             # stop a VM after this long, even with a job running
+spawn_concurrency   = 2                 # how many VMs of a pool may start at once
+crashloop_threshold = 5                 # stop starting VMs after this many in a row never come online
+
+[rollout]
+batch_size     = 2                      # how many idle VMs of a pool to replace at once
+canary_timeout = "10m"
+auto_rollback  = true
+auto_promote   = true                   # false: a tested image waits for `kvm-runners image activate`
+# A workflow that has to pass on a new image before the image goes live
+# canary_workflow = { repo = "my-org/runner-canary", workflow = "canary.yml", ref = "main" }
+
+[control]
+socket = "/run/kvm-runners/control.sock"
+
+[metrics]
+listen = "127.0.0.1:9466"               # Prometheus metrics. "" turns them off
+
+[notify]
+webhook_url = ""                        # a Slack or Teams incoming webhook. "" turns notifications off
