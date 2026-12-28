@@ -9,6 +9,7 @@ mod builder;
 mod config;
 mod control;
 mod debug;
+mod files;
 mod firewall;
 mod github;
 mod guard;
@@ -20,19 +21,26 @@ mod notify;
 mod pool;
 mod scheduler;
 mod state;
+mod templates;
 mod upstream;
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use crate::arch::{HostArch, ImageLine};
+use crate::builder::Builder;
 use crate::config::{Config, Profile, UpstreamConfig};
 use crate::github::Client;
 use crate::hostcheck::HostFacts;
+use crate::images::ImageId;
+use crate::upstream::ImageVersion;
 
 const DEFAULT_CONFIG: &str = "/etc/kvm-runners/config.toml";
 
@@ -107,7 +115,7 @@ enum Command {
 #[derive(Args)]
 struct BuildArgs {
     /// The image line, such as ubuntu24
-    line: String,
+    line: ImageLine,
     /// The version, such as 20261129.29. The latest if left out
     version: Option<String>,
     /// Overrides build.profile
@@ -206,8 +214,15 @@ async fn main() -> ExitCode {
 /// logs to stderr, so its output can be piped.
 fn init_logging(cli: &Cli) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let log = tracing_subscriber::fmt().with_env_filter(filter);
-    match (matches!(cli.command, Command::Run), cli.log_format) {
+    let to_stdout = matches!(cli.command, Command::Run);
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(if to_stdout {
+            std::io::stdout().is_terminal()
+        } else {
+            std::io::stderr().is_terminal()
+        });
+    match (to_stdout, cli.log_format) {
         (true, LogFormat::Text) => log.init(),
         (true, LogFormat::Json) => log.json().init(),
         (false, LogFormat::Text) => log.with_writer(std::io::stderr).init(),
@@ -221,7 +236,8 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
             validate_config(cli.config_path(), *arch, *host)
         }
         Command::Run => not_built_yet("run", 4),
-        Command::Build(_) => not_built_yet("build", 2),
+        Command::Build(args) if args.foreground => build_foreground(cli, args).await,
+        Command::Build(_) => not_built_yet("build without --foreground", 4),
         Command::Update { .. } => not_built_yet("update", 6),
         Command::Upstream(UpstreamCommand::Latest { line }) => upstream_latest(cli, *line).await,
         Command::Image(_) => not_built_yet("image", 6),
@@ -244,6 +260,52 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
 
 fn not_built_yet(command: &str, phase: u8) -> Result<ExitCode> {
     bail!("`{command}` is not implemented yet. It comes in phase {phase} of the plan")
+}
+
+async fn build_foreground(cli: &Cli, args: &BuildArgs) -> Result<ExitCode> {
+    let arch = HostArch::detect()?;
+    builder::check_line(args.line, arch)?;
+    let config = Config::load(cli.config_path())?;
+    let auth = config.github.auth().map_err(anyhow::Error::msg)?;
+    let client = Client::new(&auth)?;
+    let version = match &args.version {
+        Some(number) => ImageVersion::from_number(args.line, number)
+            .with_context(|| format!("{number:?} is not a version. Write it like 20261129.29"))?,
+        None => {
+            let upstream = &config.upstream;
+            upstream::latest(
+                &client,
+                &upstream.repo,
+                args.line,
+                upstream.include_prereleases,
+            )
+            .await?
+            .with_context(|| format!("{} has no release of {}", upstream.repo, args.line))?
+        }
+    };
+    let id = ImageId {
+        version,
+        profile: args.profile.unwrap_or(config.build.profile),
+    };
+
+    let cancel = CancellationToken::new();
+    let on_signal = cancel.clone();
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        on_signal.cancel();
+    });
+    let builder = Builder {
+        config: &config,
+        client: &client,
+        arch,
+    };
+    let folder = builder.build(&id, &cancel).await?;
+    println!("{}", folder.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn upstream_latest(cli: &Cli, line: ImageLine) -> Result<ExitCode> {

@@ -1,0 +1,50 @@
+---
+source: src/builder/assets.rs
+expression: "patch::append_provisioners(\"build.minimal.pkr.hcl\", MINIMAL_BUILD,\nPROVISIONERS).unwrap()"
+---
+# The minimal profile: a small image for development and tests. It uses none of
+# upstream's files, but declares what the shared files expect from them.
+
+variable "image_os" {
+  type = string
+}
+variable "image_version" {
+  type = string
+}
+
+locals {
+  os_disk_size_gb = 75
+}
+
+build {
+  sources = ["source.qemu.image"]
+
+  provisioner "shell" {
+    environment_vars = ["IMAGE_OS=${var.image_os}", "IMAGE_VERSION=${var.image_version}"]
+    execute_command  = "sudo sh -c '{{ .Vars }} {{ .Path }}'"
+    script           = "${path.root}/kvm/minimal.sh"
+  }
+
+  # Added by kvm-runners: the runner agent and the unit that starts it.
+  provisioner "shell" {
+    inline = ["mkdir -p /tmp/kvm-runners"]
+  }
+
+  provisioner "file" {
+    source      = var.kvm_runner_tarball
+    destination = "/tmp/kvm-runners/actions-runner.tar.gz"
+  }
+
+  provisioner "file" {
+    sources = [
+      "${path.root}/kvm/runner-bootstrap.sh",
+      "${path.root}/kvm/runner-bootstrap.service",
+      "${path.root}/kvm/finalize.sh",
+    ]
+    destination = "/tmp/kvm-runners/"
+  }
+
+  provisioner "shell" {
+    inline = ["sudo bash /tmp/kvm-runners/finalize.sh"]
+  }
+}

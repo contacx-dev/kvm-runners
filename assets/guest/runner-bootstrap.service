@@ -1,0 +1,16 @@
+[Unit]
+Description=GitHub Actions JIT runner
+Wants=network-online.target
+After=network-online.target cloud-final.service docker.service
+# The VM has done its work once this unit ends, however it ends.
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/runner-bootstrap.sh
+
+# Not multi-user.target: cloud-final.service starts after that, so waiting for
+# both would be an ordering cycle.
+[Install]
+WantedBy=cloud-init.target

@@ -40,10 +40,11 @@ impl HostFacts {
         .map(str::to_owned)
         .collect();
         let missing_firmware = arch
-            .firmware_files()
+            .uefi()
             .iter()
+            .flat_map(|uefi| [uefi.code, uefi.vars])
             .filter(|file| !Path::new(file).is_file())
-            .map(|file| (*file).to_owned())
+            .map(str::to_owned)
             .collect();
         let uplink_exists = config
             .egress

@@ -1,0 +1,51 @@
+# Takes the place of upstream's Azure and AWS sources. Boots the Ubuntu cloud
+# image and provisions it over SSH.
+source "qemu" "image" {
+  qemu_binary  = "{{ qemu_binary }}"
+  machine_type = "{{ machine_type }}"
+  accelerator  = "kvm"
+  cpu_model    = "host"
+  cpus         = var.kvm_cpus
+  memory       = var.kvm_memory_mb
+  headless     = true
+  disable_vnc  = true
+  qemuargs = [
+    ["-serial", "file:${var.kvm_console_log}"],
+    # The plugin opens a VNC server even with disable_vnc.
+    ["-vnc", "none"],
+    # By default the plugin forwards SSH from all of the host's addresses.
+    ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ '{{ .SSHHostPort }}' }}-:22"],
+  ]
+{% if uefi %}
+
+  efi_boot          = true
+  efi_firmware_code = "{{ uefi.code }}"
+  efi_firmware_vars = "{{ uefi.vars }}"
+  # This machine type has no IDE or SATA bus for the seed CD.
+  cdrom_interface   = "virtio-scsi"
+{% endif %}
+
+  disk_image         = true
+  iso_url            = var.kvm_base_image_url
+  iso_checksum       = var.kvm_base_image_checksum
+  disk_size          = "${local.os_disk_size_gb}G"
+  format             = "qcow2"
+  disk_interface     = "virtio"
+  disk_discard       = "unmap"
+  disk_detect_zeroes = "unmap"
+  # Compressed clusters would slow down every VM's reads. Compaction would write
+  # a second copy of the image, and discards have already freed the space.
+  disk_compression   = false
+  skip_compaction    = true
+  net_device         = "virtio-net"
+  output_directory   = var.kvm_output_dir
+  vm_name            = "disk.qcow2"
+
+  cd_files = ["${var.kvm_seed_dir}/user-data", "${var.kvm_seed_dir}/meta-data"]
+  cd_label = "cidata"
+
+  ssh_username         = "runner"
+  ssh_private_key_file = var.kvm_ssh_private_key_file
+  ssh_timeout          = "30m"
+  shutdown_command     = "sudo shutdown -P now"
+}

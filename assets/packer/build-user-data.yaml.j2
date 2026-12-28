@@ -1,0 +1,14 @@
+#cloud-config
+# The build VM's only user is the one that jobs run as later, so everything the
+# upstream scripts leave behind as "the build user" belongs to it.
+users:
+  - name: runner
+    uid: 1001
+    # As on GitHub's hosted runners. finalize.sh adds docker.
+    groups: [adm, users, systemd-journal]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - "{{ ssh_public_key }}"
+ssh_pwauth: false

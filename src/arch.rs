@@ -1,8 +1,6 @@
 //! The host's architecture (D20) and every value that depends on it.
 //!
-//! Nothing else in the crate branches on the architecture. Later phases add
-//! the cloud image, the upstream build file, the machine
-//! type and the serial console here.
+//! Nothing else in the crate branches on the architecture.
 
 use std::fmt;
 use std::str::FromStr;
@@ -55,17 +53,42 @@ impl HostArch {
         }
     }
 
-    /// UEFI firmware files that have to exist on the host. x64 guests boot
-    /// with SeaBIOS, which QEMU brings along.
-    pub fn firmware_files(self) -> &'static [&'static str] {
+    pub fn machine_type(self) -> &'static str {
         match self {
-            Self::X64 => &[],
-            Self::Arm64 => &[
-                "/usr/share/AAVMF/AAVMF_CODE.fd",
-                "/usr/share/AAVMF/AAVMF_VARS.fd",
-            ],
+            Self::X64 => "q35",
+            Self::Arm64 => "virt",
         }
     }
+
+    /// The UEFI firmware that guests boot with. x64 guests boot with SeaBIOS,
+    /// which QEMU brings along.
+    pub fn uefi(self) -> Option<Uefi> {
+        match self {
+            Self::X64 => None,
+            // From the package qemu-efi-aarch64. AAVMF_CODE.fd links to the
+            // build without Secure Boot.
+            Self::Arm64 => Some(Uefi {
+                code: "/usr/share/AAVMF/AAVMF_CODE.fd",
+                vars: "/usr/share/AAVMF/AAVMF_VARS.fd",
+            }),
+        }
+    }
+
+    /// The architecture in the names of Ubuntu's cloud images.
+    fn cloud_image_arch(self) -> &'static str {
+        match self {
+            Self::X64 => "amd64",
+            Self::Arm64 => "arm64",
+        }
+    }
+}
+
+/// Firmware files on the host.
+#[derive(Debug, Clone, Copy)]
+pub struct Uefi {
+    pub code: &'static str,
+    /// The template for a guest's own variables.
+    pub vars: &'static str,
 }
 
 impl fmt::Display for HostArch {
@@ -78,11 +101,15 @@ impl fmt::Display for HostArch {
 }
 
 /// An upstream image line (D19), under upstream's own name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ImageLine {
+    #[serde(rename = "ubuntu24")]
     Ubuntu24,
+    #[serde(rename = "ubuntu26")]
     Ubuntu26,
+    #[serde(rename = "ubuntu24-arm64")]
     Ubuntu24Arm64,
+    #[serde(rename = "ubuntu26-arm64")]
     Ubuntu26Arm64,
 }
 
@@ -108,6 +135,29 @@ impl ImageLine {
             Self::Ubuntu24 | Self::Ubuntu26 => HostArch::X64,
             Self::Ubuntu24Arm64 | Self::Ubuntu26Arm64 => HostArch::Arm64,
         }
+    }
+
+    fn codename(self) -> &'static str {
+        match self {
+            Self::Ubuntu24 | Self::Ubuntu24Arm64 => "noble",
+            Self::Ubuntu26 | Self::Ubuntu26Arm64 => "resolute",
+        }
+    }
+
+    /// The folder with Ubuntu's current cloud images for this line (D3).
+    pub fn cloud_image_folder(self) -> String {
+        format!(
+            "https://cloud-images.ubuntu.com/{}/current",
+            self.codename()
+        )
+    }
+
+    pub fn cloud_image_name(self) -> String {
+        format!(
+            "{}-server-cloudimg-{}.img",
+            self.codename(),
+            self.arch().cloud_image_arch()
+        )
     }
 
     /// The line for the same Ubuntu release on the other architecture.
@@ -155,6 +205,23 @@ mod tests {
     }
 
     #[test]
+    fn cloud_images_have_ubuntus_names() {
+        assert_eq!(
+            ImageLine::Ubuntu24.cloud_image_name(),
+            "noble-server-cloudimg-amd64.img"
+        );
+        assert_eq!(
+            ImageLine::Ubuntu26Arm64.cloud_image_name(),
+            "resolute-server-cloudimg-arm64.img"
+        );
+        assert!(
+            ImageLine::Ubuntu26Arm64
+                .cloud_image_folder()
+                .ends_with("/resolute/current")
+        );
+    }
+
+    #[test]
     fn this_machine_is_supported() {
         HostArch::detect().unwrap();
     }
@@ -163,6 +230,7 @@ mod tests {
     fn lines_round_trip_and_match_their_architecture() {
         for line in ImageLine::ALL {
             assert_eq!(line.as_str().parse::<ImageLine>().unwrap(), line);
+            assert_eq!(serde_json::to_value(line).unwrap(), line.as_str());
             assert!(line.arch().lines().contains(&line));
             assert_ne!(line.counterpart().arch(), line.arch());
             assert_eq!(line.counterpart().counterpart(), line);

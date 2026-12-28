@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::config::GithubAuth;
 use auth::Auth;
-pub use releases::Release;
+pub use releases::{Release, runner_asset};
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";
@@ -153,6 +153,14 @@ impl Client {
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.json(Method::GET, path, None).await
+    }
+
+    /// Gets a public text file from another server, with the same retries and
+    /// without the token.
+    pub async fn public_text(&self, url: &str) -> Result<String> {
+        let call = self.call(&Method::GET, url);
+        let response = self.send(None, Method::GET, url, None).await?;
+        response.text().await.map_err(|e| transport(&call, e))
     }
 
     async fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {

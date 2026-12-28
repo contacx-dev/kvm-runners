@@ -27,3 +27,27 @@ Checked against github.com on 2026-12-29, with API version `2022-11-28`. Each ch
 ## Rate limits
 
 The client waits out a rate limit of up to 60 seconds. A longer one makes every call fail at once until it ends, so the reconcile loop never hangs on it.
+
+## Image builds
+
+Checked on 2026-12-29 with Packer 1.16.3, the qemu plugin 1.1.8 and QEMU 10.2.1.
+
+- **Bootstrap unit.** `cloud-final.service` starts after `multi-user.target` on Ubuntu 24.04 and 26.04. A unit that `multi-user.target` wants can't wait for it too, because that would be an ordering cycle. So `runner-bootstrap.service` is wanted by `cloud-init.target`. A booted VM logs no ordering cycle.
+- **Power-off.** The unit has `SuccessAction=poweroff` and `FailureAction=poweroff`, so the VM also ends if the bootstrap script is killed.
+- **Job environment.** The bootstrap reads `/etc/environment` before it starts the agent. On GitHub's hosted runners, jobs get those variables too. The agent's own `env.sh` saves only `PATH` and a few others.
+- **The runner user.** On a hosted `ubuntu-24.04` runner, `id` prints uid 1001, gid 1001, and the groups `adm`, `users`, `docker` and `systemd-journal`. Our images match that. `runner` isn't in the `sudo` group; its passwordless sudo comes from a sudoers rule.
+- **No `ubuntu` user.** The user-data of a runner VM needs `users: []`. Otherwise cloud-init creates its default user.
+- **VNC.** The plugin starts a VNC server on localhost even with `disable_vnc = true`. The template passes `-vnc none`.
+- **SSH port.** By default, the plugin forwards the build VM's SSH port from all of the host's addresses. The template forwards it from `127.0.0.1` only.
+- **Packer's files.** Every Packer command, `packer version` included, writes to its config folder. The service sets that folder, the plugin folder and the cache to folders under `data_dir`.
+- **arm64 interrupt controller.** QEMU needs no `gic-version` option for a build VM on a Raspberry Pi 5, which has a GICv2. Not checked on a host with a GICv3 yet.
+- **Minimal profile.** It uses no upstream files, so it doesn't download the upstream source. It still records the release's tag and commit.
+
+Minimal builds, including the download of the runner agent and, the first time, of the Ubuntu cloud image:
+
+| Host | Image | Build time | Disk space |
+|---|---|---|---|
+| Core i5-6500T, 4 CPUs | `ubuntu24` | 2 min 29 s | 2.6 GiB |
+| Raspberry Pi 5, 4 CPUs | `ubuntu24-arm64` | 2 min 34 s | 2.6 GiB |
+
+A VM with 2 CPUs is online in GitHub about 20 seconds after it starts, on both hosts.

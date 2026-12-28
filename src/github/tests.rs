@@ -7,7 +7,7 @@ use serde_json::json;
 use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use super::releases::{RunnerAsset, runner_asset};
+use super::releases::RunnerAsset;
 use super::runners::{Repo, RunnerGroup};
 use super::*;
 use crate::arch::{HostArch, ImageLine};
