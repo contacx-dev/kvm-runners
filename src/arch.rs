@@ -1,7 +1,7 @@
 //! The host's architecture (D20) and every value that depends on it.
 //!
 //! Nothing else in the crate branches on the architecture. Later phases add
-//! the runner asset name, the cloud image, the upstream build file, the machine
+//! the cloud image, the upstream build file, the machine
 //! type and the serial console here.
 
 use std::fmt;
@@ -37,6 +37,14 @@ impl HostArch {
         match self {
             Self::X64 => [ImageLine::Ubuntu24, ImageLine::Ubuntu26],
             Self::Arm64 => [ImageLine::Ubuntu24Arm64, ImageLine::Ubuntu26Arm64],
+        }
+    }
+
+    /// The platform in the names of the runner agent's downloads.
+    pub fn runner_platform(self) -> &'static str {
+        match self {
+            Self::X64 => "linux-x64",
+            Self::Arm64 => "linux-arm64",
         }
     }
 
@@ -120,7 +128,7 @@ impl fmt::Display for ImageLine {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0:?} is not a supported image line")]
+#[error("{0:?} is not one of the image lines ubuntu24, ubuntu26, ubuntu24-arm64, ubuntu26-arm64")]
 pub struct UnknownLine(String);
 
 impl FromStr for ImageLine {

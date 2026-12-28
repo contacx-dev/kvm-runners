@@ -8,6 +8,7 @@ mod arch;
 mod builder;
 mod config;
 mod control;
+mod debug;
 mod firewall;
 mod github;
 mod guard;
@@ -24,13 +25,16 @@ mod upstream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
-use crate::arch::HostArch;
-use crate::config::{Config, Profile};
+use crate::arch::{HostArch, ImageLine};
+use crate::config::{Config, Profile, UpstreamConfig};
+use crate::github::Client;
 use crate::hostcheck::HostFacts;
+
+const DEFAULT_CONFIG: &str = "/etc/kvm-runners/config.toml";
 
 #[derive(Parser)]
 #[command(
@@ -38,15 +42,9 @@ use crate::hostcheck::HostFacts;
     about = "Ephemeral GitHub Actions runners in KVM virtual machines"
 )]
 struct Cli {
-    /// The config file
-    #[arg(
-        short,
-        long,
-        global = true,
-        value_name = "FILE",
-        default_value = "/etc/kvm-runners/config.toml"
-    )]
-    config: PathBuf,
+    /// The config file [default: /etc/kvm-runners/config.toml]
+    #[arg(short, long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
 
     /// The format of the log. RUST_LOG sets the level
     #[arg(long, global = true, value_enum, default_value_t = LogFormat::Text)]
@@ -54,6 +52,12 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    fn config_path(&self) -> &Path {
+        self.config.as_deref().unwrap_or(Path::new(DEFAULT_CONFIG))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -119,8 +123,8 @@ struct BuildArgs {
 
 #[derive(Subcommand)]
 enum UpstreamCommand {
-    /// Print the latest release of an image line
-    Latest { line: String },
+    /// Print the latest release of an image line. Works without a config file
+    Latest { line: ImageLine },
 }
 
 #[derive(Subcommand)]
@@ -168,7 +172,15 @@ enum DebugCommand {
     Jit {
         #[arg(long)]
         name: String,
+        /// Can be repeated. The labels of the first pool if left out
+        #[arg(long = "label", value_name = "LABEL")]
+        labels: Vec<String>,
+        /// Keep the runner, and write its JIT config to this file
+        #[arg(long, value_name = "FILE")]
+        keep: Option<PathBuf>,
     },
+    /// Delete a runner from GitHub
+    DeleteRunner { id: u64 },
     /// Start one VM outside the pools
     Spawn,
     /// Destroy a VM and everything that belongs to it
@@ -177,10 +189,11 @@ enum DebugCommand {
     Audit,
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(&cli);
-    match run(&cli) {
+    match run(&cli).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -202,20 +215,28 @@ fn init_logging(cli: &Cli) {
     }
 }
 
-fn run(cli: &Cli) -> Result<ExitCode> {
+async fn run(cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
         Command::Config(ConfigCommand::Validate { arch, host }) => {
-            validate_config(&cli.config, *arch, *host)
+            validate_config(cli.config_path(), *arch, *host)
         }
         Command::Run => not_built_yet("run", 4),
         Command::Build(_) => not_built_yet("build", 2),
         Command::Update { .. } => not_built_yet("update", 6),
-        Command::Upstream(_) => not_built_yet("upstream", 1),
+        Command::Upstream(UpstreamCommand::Latest { line }) => upstream_latest(cli, *line).await,
         Command::Image(_) => not_built_yet("image", 6),
         Command::Pool(_) => not_built_yet("pool", 4),
         Command::Status { .. } => not_built_yet("status", 4),
         Command::Firewall(_) => not_built_yet("firewall", 3),
-        Command::Debug(DebugCommand::Jit { .. }) => not_built_yet("debug jit", 1),
+        Command::Debug(DebugCommand::Jit { name, labels, keep }) => {
+            let config = Config::load(cli.config_path())?;
+            debug::jit(&config, name, labels, keep.as_deref()).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Debug(DebugCommand::DeleteRunner { id }) => {
+            debug::delete_runner(&Config::load(cli.config_path())?, *id).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Debug(DebugCommand::Audit) => not_built_yet("debug audit", 7),
         Command::Debug(_) => not_built_yet("debug", 3),
     }
@@ -223,6 +244,22 @@ fn run(cli: &Cli) -> Result<ExitCode> {
 
 fn not_built_yet(command: &str, phase: u8) -> Result<ExitCode> {
     bail!("`{command}` is not implemented yet. It comes in phase {phase} of the plan")
+}
+
+async fn upstream_latest(cli: &Cli, line: ImageLine) -> Result<ExitCode> {
+    // The releases are public, so this also works before anything is set up.
+    let (client, upstream) = if cli.config.is_none() && !cli.config_path().exists() {
+        (Client::anonymous()?, UpstreamConfig::default())
+    } else {
+        let config = Config::load(cli.config_path())?;
+        let auth = config.github.auth().map_err(anyhow::Error::msg)?;
+        (Client::new(&auth)?, config.upstream)
+    };
+    let latest = upstream::latest(&client, &upstream.repo, line, upstream.include_prereleases)
+        .await?
+        .with_context(|| format!("{} has no release of {line}", upstream.repo))?;
+    println!("{latest}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn validate_config(path: &Path, arch: Option<HostArch>, host: bool) -> Result<ExitCode> {
@@ -262,6 +299,6 @@ mod tests {
     #[test]
     fn config_flag_works_after_the_subcommand() {
         let cli = Cli::parse_from(["kvm-runners", "config", "validate", "-c", "x.toml"]);
-        assert_eq!(cli.config, Path::new("x.toml"));
+        assert_eq!(cli.config_path(), Path::new("x.toml"));
     }
 }
