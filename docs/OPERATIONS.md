@@ -60,7 +60,7 @@ The service keeps the active image and the one before it (`build.keep_images = 2
 
 ### Approving an image
 
-With `rollout.auto_promote = false`, an image that passed its test waits. You get a notification, and `kvm-runners status` shows the command that approves it:
+With `rollout.auto_promote = false`, an image that passed its test waits. You get a notification, and a reminder at every later check. `kvm-runners status` also shows the command that approves it:
 
 ```
 WAITING: ubuntu24/20261206.31 passed its test. To roll it out:

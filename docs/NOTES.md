@@ -91,6 +91,7 @@ Checked on 2026-12-29 with libvirt 12.0.0 on Ubuntu 26.04, on x64 (Core i5-6500T
 - **Nested KVM.** On x64, the domain disables both `vmx` and `svm`, whatever the host's CPU is. An Intel host accepts that. Not checked on an AMD host. With `kvm_intel`'s `nested=Y`, a guest has neither flag in `/proc/cpuinfo` and no `/dev/kvm`, and can't load `kvm_intel`. A guest on arm64 has no `/dev/kvm` either.
 - **NVRAM.** On arm64, the file is in the VM's folder and goes with it. Nothing is left in `/var/lib/libvirt/qemu/nvram`.
 - **AppArmor.** No denials for VMs with their disks, seed ISO and NVRAM under `/var/lib/kvm-runners`. Ubuntu's profile for the `who` command logs denials of its own at logins.
+- **Limits of the systemd unit.** Image builds work under all limits of the hardened unit, including `ProtectSystem=strict`, `DevicePolicy=closed` and the filter for system calls (checked on arm64). `systemd-analyze security` gives it 1.8.
 - **DNS.** libvirt's dnsmasq config has `no-resolv`, `no-hosts` and one `server=` line for each forwarder.
 - **Firewall rules.** `nft -c` accepts the rendered rules with the defaults, with `allow` and `block_extra` entries that overlap the built-in ones, and with `internet_only = false`.
 - **File access.** A VM's folder has the mode 0711, so that QEMU's user can open the files in it. The overlay, the seed ISO (it holds the JIT config) and `console.log` have the mode 0600.
@@ -125,6 +126,7 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 | Raspberry Pi 5 | 10, all passed | 4 min 28 s |
 
 - **A broken image.** An image whose bootstrap script exits with 1 was made active. Each VM ended about 35 seconds after its start. The pool was back on the image before it after 2 minutes, with one `rollback` notification. Six VMs failed instead of five, because a pool of 2 starts them in pairs.
+- **Approval.** On x64 with `auto_promote = false`, a new image was built, passed the sample workflow from INSTALL.md and waited as `ready`. No VM was replaced, and a second check only sent a reminder. After `image activate`, both VMs had the new image within 40 seconds.
 - **Images in use.** Before an old image is deleted, libvirt is asked which files the disks of running VMs are based on. `qemu-img info` can't tell: libvirt gives the disk of a running VM to QEMU's user with the mode 0600, so the service can't read it.
 - **Late jobs.** Three more runs that were dispatched during that test stayed `queued`, with an empty list of jobs, so no runner could take them. GitHub created the jobs 43 to 44 minutes later, and all of them passed. A run can wait that long without anything being wrong on the host.
 - **Switching the image as jobs arrive.** 12 times on each host, two jobs were dispatched and the active image was switched 0 to 4 seconds later. All 48 jobs passed. Five idle VMs were drained in that time. GitHub never had to refuse the removal of a runner that had just got a job, so that case is only covered by the check of its API above and by the unit tests.
