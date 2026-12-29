@@ -285,8 +285,11 @@ impl Reconciler {
         let failed = format!("{limit} VMs of pool {pool} in a row never came online with {image}.");
         let (event, message) = match fallback {
             Some(fallback) => {
-                self.state
-                    .update_pool(pool, |state| state.activate(fallback))?;
+                self.state.update_pool(pool, |state| {
+                    state.activate(fallback);
+                    // Nobody wants the failed image back, so it needn't stay.
+                    state.previous = None;
+                })?;
                 for (image, status) in [(image, Status::Failed), (fallback, Status::Active)] {
                     if let Err(e) = self.executor.catalog.mark(&image, status) {
                         warn!("can't mark {image} as {}: {e:#}", status.as_str());

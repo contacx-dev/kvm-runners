@@ -124,6 +124,7 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 | Core i5-6500T | 11, all passed | 5 min 8 s |
 | Raspberry Pi 5 | 10, all passed | 4 min 28 s |
 
+- **A broken image.** An image whose bootstrap script exits with 1 was made active. Each VM ended about 35 seconds after its start. The pool was back on the image before it after 2 minutes, with one `rollback` notification. Six VMs failed instead of five, because a pool of 2 starts them in pairs.
 - **Images in use.** Before an old image is deleted, libvirt is asked which files the disks of running VMs are based on. `qemu-img info` can't tell: libvirt gives the disk of a running VM to QEMU's user with the mode 0600, so the service can't read it.
 - **Runs without a job.** Three more runs that were dispatched during that test stayed `queued`, with an empty list of jobs. GitHub never created their jobs, so no runner could take them. All three were dispatched before the image was switched.
 - **Switching the image as jobs arrive.** 12 times on each host, two jobs were dispatched and the active image was switched 0 to 4 seconds later. All 48 jobs passed. Five idle VMs were drained in that time. GitHub never had to refuse the removal of a runner that had just got a job, so that case is only covered by the check of its API above and by the unit tests.

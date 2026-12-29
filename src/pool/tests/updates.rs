@@ -415,19 +415,14 @@ async fn an_image_that_was_rolled_back_is_not_built_again() {
     assert_eq!(updates.status(NEW), Some(Status::Active));
     updates.check().await;
 
-    // Even once its files are gone, because someone went further back.
-    let activate = |pool: &mut crate::state::PoolState| pool.activate(image(OLD));
-    updates
-        .setup
-        .state
-        .update_pool("ubuntu24", activate)
-        .unwrap();
+    // It's the first to go, before the older images that worked.
     updates.tidy().await;
     assert_eq!(updates.status(LATEST), None);
+    assert_eq!(updates.status(OLD), Some(Status::Retired));
     updates.check().await;
     updates.check_now().await.unwrap();
     assert_eq!(updates.builds(), 1);
-    assert_eq!(updates.active(), Some(image(OLD)));
+    assert_eq!(updates.active(), Some(image(NEW)));
 }
 
 #[tokio::test]
