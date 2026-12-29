@@ -18,6 +18,9 @@ pub struct FakeHypervisor {
 struct State {
     domains: BTreeMap<String, Domain>,
     create_error: Option<String>,
+    broken_guests: bool,
+    /// How many domains `create_vm` has started.
+    created: usize,
 }
 
 struct Domain {
@@ -29,6 +32,15 @@ impl FakeHypervisor {
     /// Makes every `create_vm` fail, or work again with `None`.
     pub fn fail_creates(&self, error: Option<&str>) {
         self.state.lock().unwrap().create_error = error.map(str::to_owned);
+    }
+
+    /// The guests of new VMs power off before they start their runner.
+    pub fn break_guests(&self) {
+        self.state.lock().unwrap().broken_guests = true;
+    }
+
+    pub fn created(&self) -> usize {
+        self.state.lock().unwrap().created
     }
 
     /// The guest powers off by itself.
@@ -77,8 +89,20 @@ impl Hypervisor for FakeHypervisor {
             bail!("{error}");
         }
         self.add_domain(&spec.name);
-        self.attach_console(&spec.name, &spec.folder.console())
-            .await
+        let console = spec.folder.console();
+        self.attach_console(&spec.name, &console).await?;
+        let broken = {
+            let mut state = self.state.lock().unwrap();
+            state.created += 1;
+            state.broken_guests
+        };
+        if broken {
+            self.power_off(&spec.name);
+        } else {
+            // Like the real one, after some output of the kernel and a prompt.
+            let _ = std::fs::write(console, "Linux\r\nubuntu login: KVMR: runner-starting\r\n");
+        }
+        Ok(())
     }
 
     async fn attach_console(&self, name: &str, _log: &Path) -> Result<()> {

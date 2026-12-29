@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::extract::{self, State};
@@ -11,18 +12,29 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::net::UnixListener;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
-use super::{Activate, Pool, Problem, PublicRepos, Status, Vm, VmState};
-use crate::arch::HostArch;
+use super::{
+    Activate, Build, Doing, Failure, Image, Pool, Problem, PublicRepos, ReadyImage, Status,
+    Updates, Vm, VmState,
+};
+use crate::arch::{HostArch, ImageLine};
+use crate::builder;
 use crate::config::{Config, PoolConfig};
 use crate::guard;
-use crate::images::{self, Catalog, ImageId};
+use crate::images::{self, Catalog, ImageId, ImageMeta};
 use crate::pool::plan::{LocalVm, RunnerState};
+use crate::pool::rollout::{Progress, approve_command};
 use crate::pool::{View, Wake};
+use crate::scheduler::{self, BuildRequest, Request};
 use crate::state::StateStore;
+use crate::upstream::ImageVersion;
+
+/// How long a request may wait for the scheduler. The client gives up after 30
+/// seconds.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub struct Api {
     pub config: Arc<Config>,
@@ -32,9 +44,12 @@ pub struct Api {
     pub view: watch::Receiver<View>,
     pub guard: watch::Receiver<guard::Checked>,
     pub wake: mpsc::Sender<Wake>,
+    pub progress: watch::Receiver<Progress>,
+    pub requests: mpsc::Sender<Request>,
 }
 
-type Answer<T> = Result<Json<T>, (StatusCode, Json<Problem>)>;
+type Refusal = (StatusCode, Json<Problem>);
+type Answer<T> = Result<Json<T>, Refusal>;
 
 /// Anyone who may write to the socket controls the service: its user and its
 /// group.
@@ -64,6 +79,9 @@ pub async fn serve(listener: UnixListener, api: Api, cancel: CancellationToken) 
 fn router(api: Api) -> Router {
     Router::new()
         .route("/v1/status", get(status))
+        .route("/v1/images", get(images))
+        .route("/v1/update-check", post(update_check))
+        .route("/v1/builds", post(build))
         .route("/v1/pools/{name}/drain", post(drain))
         .route("/v1/pools/{name}/resume", post(resume))
         .route("/v1/pools/{name}/activate", post(activate))
@@ -71,7 +89,7 @@ fn router(api: Api) -> Router {
 }
 
 impl Api {
-    fn pool(&self, name: &str) -> Result<&PoolConfig, (StatusCode, Json<Problem>)> {
+    fn pool(&self, name: &str) -> Result<&PoolConfig, Refusal> {
         self.config
             .pools
             .iter()
@@ -93,7 +111,95 @@ impl Api {
         let _ = self.wake.send(wake).await;
     }
 
+    /// Hands work to the scheduler, unless it's busy, and waits for its answer.
+    async fn request(
+        &self,
+        request: impl FnOnce(scheduler::Answer) -> Request,
+    ) -> Answer<Vec<String>> {
+        let busy = || {
+            let progress = self.progress.borrow();
+            let image = progress.doing.as_ref().and_then(|doing| doing.image);
+            let work = image.map_or("another request".to_owned(), |image| image.to_string());
+            problem(
+                StatusCode::CONFLICT,
+                format!("the service is busy with {work}. See `kvm-runners status`"),
+            )
+        };
+        if self.progress.borrow().doing.is_some() {
+            return Err(busy());
+        }
+        let (sender, answer) = oneshot::channel();
+        self.requests
+            .try_send(request(sender))
+            .map_err(|_| busy())?;
+        match tokio::time::timeout(ANSWER_TIMEOUT, answer).await {
+            Ok(Ok(Ok(lines))) => Ok(Json(lines)),
+            Ok(Ok(Err(e))) => Err(problem(StatusCode::BAD_REQUEST, e)),
+            Ok(Err(_)) => Err(problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the service is stopping",
+            )),
+            Err(_) => Err(problem(
+                StatusCode::GATEWAY_TIMEOUT,
+                "the service is still working on it. See `kvm-runners status`",
+            )),
+        }
+    }
+
+    /// Every image on this host.
+    fn images(&self) -> Result<Vec<(ImageId, ImageMeta)>> {
+        let mut images = Vec::new();
+        for line in self.arch.lines() {
+            images.extend(self.catalog.list(line)?);
+        }
+        Ok(images)
+    }
+
+    fn updates(&self) -> Updates {
+        let state = self.state.get();
+        let progress = self.progress.borrow().clone();
+        // The rest of the status is worth showing without it.
+        let images = self.images().unwrap_or_else(|e| {
+            warn!("can't list the images: {e:#}");
+            Vec::new()
+        });
+        let ready = images
+            .iter()
+            .filter(|(_, meta)| meta.status == images::Status::Ready)
+            .map(|(id, _)| ReadyImage {
+                image: id.to_string(),
+                approve: self
+                    .config
+                    .pools
+                    .iter()
+                    .filter(|pool| pool.image == id.version.line.as_str())
+                    .map(|pool| approve_command(&pool.name, id))
+                    .collect(),
+            });
+        Updates {
+            last_check: state.last_check,
+            next_check: progress.next_check,
+            doing: progress.doing.map(|doing| Doing {
+                activity: doing.activity,
+                image: doing.image.map(|id| id.to_string()),
+                since: doing.since,
+            }),
+            ready: ready.collect(),
+            failures: state
+                .failures
+                .iter()
+                .map(|failure| Failure {
+                    image: failure.image.to_string(),
+                    tries: failure.tries,
+                    last_try: failure.last_try,
+                    given_up: failure.given_up,
+                })
+                .collect(),
+        }
+    }
+
     fn status(&self) -> Status {
+        let updates = self.updates();
         let view = self.view.borrow();
         let guard = self.guard.borrow();
         let pools = self.config.pools.iter().map(|pool| {
@@ -121,6 +227,7 @@ impl Api {
                 checked_at: guard.at,
                 blocked_by: guard.blocked_by.clone(),
             },
+            updates,
             pools: pools.collect(),
             vms: view.seen.vms.iter().map(describe).collect(),
         }
@@ -145,17 +252,66 @@ fn describe(vm: &LocalVm) -> Vm {
     }
 }
 
-fn problem(status: StatusCode, error: impl ToString) -> (StatusCode, Json<Problem>) {
+fn problem(status: StatusCode, error: impl ToString) -> Refusal {
     let error = error.to_string();
     (status, Json(Problem { error }))
 }
 
-fn internal(e: anyhow::Error) -> (StatusCode, Json<Problem>) {
+fn internal(e: anyhow::Error) -> Refusal {
     problem(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
 }
 
 async fn status(State(api): State<Arc<Api>>) -> Json<Status> {
     Json(api.status())
+}
+
+async fn images(State(api): State<Arc<Api>>) -> Answer<Vec<Image>> {
+    let images = api.images().map_err(internal)?;
+    let state = api.state.get();
+    let describe = |(id, meta): (ImageId, ImageMeta)| {
+        let uses_it = |pool: &&PoolConfig| {
+            let state = state.pools.get(&pool.name);
+            state.is_some_and(|state| state.active == Some(id))
+        };
+        let pools = api.config.pools.iter().filter(uses_it);
+        Image {
+            image: id.to_string(),
+            status: meta.status,
+            pools: pools.map(|pool| pool.name.clone()).collect(),
+            built_at: meta.built_at,
+            runner_version: meta.runner_version,
+            disk_bytes: meta.disk_bytes,
+        }
+    };
+    Ok(Json(images.into_iter().map(describe).collect()))
+}
+
+async fn update_check(State(api): State<Arc<Api>>) -> Answer<Vec<String>> {
+    api.request(Request::Check).await
+}
+
+async fn build(State(api): State<Arc<Api>>, Json(build): Json<Build>) -> Answer<Vec<String>> {
+    let request = read_build(&build, api.arch)
+        .map_err(|e| problem(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    api.request(|answer| Request::Build(request, answer)).await
+}
+
+fn read_build(build: &Build, arch: HostArch) -> Result<BuildRequest> {
+    let line: ImageLine = build.line;
+    builder::check_line(line, arch)?;
+    let version = match &build.version {
+        Some(number) => Some(
+            ImageVersion::from_number(line, number)
+                .with_context(|| format!("{number:?} is not a version, such as 20261129.29"))?,
+        ),
+        None => None,
+    };
+    Ok(BuildRequest {
+        line,
+        version,
+        profile: build.profile,
+        promote: build.promote,
+    })
 }
 
 async fn drain(
@@ -213,8 +369,16 @@ async fn activate(
             ),
         ));
     };
+    let activate = |state: &mut crate::state::State| {
+        // Old images are deleted while the state is locked, as it is here.
+        if api.catalog.get(&image)?.is_none() {
+            anyhow::bail!("image {image} was deleted just now");
+        }
+        state.pools.entry(name.clone()).or_default().activate(image);
+        Ok(())
+    };
     api.state
-        .update_pool(&name, |pool| pool.activate(image))
+        .update(activate)
         .and_then(|()| api.catalog.mark(&image, images::Status::Active))
         .map_err(internal)?;
     info!(pool = name, %image, "activated an image");
@@ -237,6 +401,8 @@ mod tests {
         state: Arc<StateStore>,
         view: watch::Sender<View>,
         wake: mpsc::Receiver<Wake>,
+        progress: watch::Sender<Progress>,
+        requests: mpsc::Receiver<Request>,
         _guard: watch::Sender<guard::Checked>,
         dir: tempfile::TempDir,
     }
@@ -251,6 +417,8 @@ mod tests {
             blocked_by: Vec::new(),
         });
         let (wake_sender, wake) = mpsc::channel(4);
+        let (progress, progress_seen) = watch::channel(Progress::default());
+        let (request_sender, requests) = mpsc::channel(1);
         let api = Api {
             config: Arc::new(config),
             arch: HostArch::X64,
@@ -259,6 +427,8 @@ mod tests {
             view: view_seen,
             guard: guard_seen,
             wake: wake_sender,
+            progress: progress_seen,
+            requests: request_sender,
         };
         let socket = dir.path().join("control.sock");
         // Like the one that a killed service leaves behind.
@@ -270,6 +440,8 @@ mod tests {
             state,
             view,
             wake,
+            progress,
+            requests,
             _guard: guard,
             dir,
         }
@@ -352,9 +524,8 @@ mod tests {
         assert!(setup.client.drain("../status").await.is_err());
     }
 
-    #[tokio::test]
-    async fn only_an_image_in_the_catalog_can_be_activated() {
-        let setup = setup().await;
+    /// Adds an image with the status `ready`.
+    fn add_image(setup: &Setup) -> (Catalog, ImageId) {
         let id: ImageId = "ubuntu24/20261129.29".parse().unwrap();
         let staged = setup.dir.path().join("staged");
         std::fs::create_dir(&staged).unwrap();
@@ -367,6 +538,85 @@ mod tests {
         .unwrap();
         let catalog = Catalog::new(setup.dir.path());
         catalog.insert(&staged, &id, &meta).unwrap();
+        (catalog, id)
+    }
+
+    #[tokio::test]
+    async fn status_and_the_list_of_images_show_what_waits_for_approval() {
+        let setup = setup().await;
+        let (_, id) = add_image(&setup);
+        let status = setup.client.status().await.unwrap();
+        let [ready] = status.updates.ready.as_slice() else {
+            panic!("{status:?}");
+        };
+        assert_eq!(ready.image, id.to_string());
+        let command = "kvm-runners image activate ubuntu24 20261129.29";
+        assert_eq!(ready.approve, [command]);
+
+        let listed = setup.client.images().await.unwrap();
+        assert_eq!(listed[0].status, images::Status::Ready);
+        assert!(listed[0].pools.is_empty());
+        let activate = setup.client.activate("ubuntu24", "20261129.29");
+        activate.await.unwrap();
+        let listed = setup.client.images().await.unwrap();
+        assert_eq!(listed[0].pools, ["ubuntu24"]);
+        assert!(
+            setup
+                .client
+                .status()
+                .await
+                .unwrap()
+                .updates
+                .ready
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_go_to_the_scheduler_one_at_a_time() {
+        let mut setup = setup().await;
+        let build = |version: &str| Build {
+            line: ImageLine::Ubuntu24,
+            version: Some(version.into()),
+            profile: None,
+            promote: true,
+        };
+        let scheduler = async {
+            let Some(Request::Build(request, answer)) = setup.requests.recv().await else {
+                panic!("no build was asked for");
+            };
+            assert!(request.promote);
+            assert_eq!(request.version, "ubuntu24/20261129.29".parse().ok());
+            answer.send(Ok(vec!["fine".into()])).unwrap();
+        };
+        let wanted = build("20261129.29");
+        let (lines, ()) = tokio::join!(setup.client.build(&wanted), scheduler);
+        assert_eq!(lines.unwrap(), ["fine"]);
+
+        let wrong = setup.client.build(&build("20261129")).await.unwrap_err();
+        assert!(wrong.to_string().contains("not a version"), "{wrong}");
+        let other_arch = Build {
+            line: ImageLine::Ubuntu24Arm64,
+            ..build("20261129.29")
+        };
+        let wrong = setup.client.build(&other_arch).await.unwrap_err();
+        assert!(wrong.to_string().contains("this host is x64"), "{wrong}");
+
+        setup.progress.send_modify(|progress| {
+            progress.doing = Some(crate::pool::rollout::Doing {
+                activity: crate::pool::rollout::Activity::Building,
+                image: "ubuntu24/20261206.31".parse().ok(),
+                since: Utc::now(),
+            });
+        });
+        let busy = setup.client.update().await.unwrap_err().to_string();
+        assert!(busy.contains("busy with ubuntu24/20261206.31"), "{busy}");
+    }
+
+    #[tokio::test]
+    async fn only_an_image_in_the_catalog_can_be_activated() {
+        let setup = setup().await;
+        let (catalog, id) = add_image(&setup);
 
         for wrong in ["20261206.31", "nonsense", "../20261129.29"] {
             let err = setup.client.activate("ubuntu24", wrong).await.unwrap_err();

@@ -29,6 +29,7 @@ mod vms;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -37,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use crate::arch::{HostArch, ImageLine};
-use crate::builder::Builder;
+use crate::builder::{BuildImage, Builder};
 use crate::config::{Config, ControlConfig, Profile, Report, UpstreamConfig};
 use crate::github::Client;
 use crate::hostcheck::HostFacts;
@@ -260,10 +261,27 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Build(args) if args.foreground => build_foreground(cli, args).await,
-        Command::Build(_) => not_built_yet("build without --foreground", 6),
-        Command::Update { .. } => not_built_yet("update", 6),
+        Command::Build(args) => {
+            let build = control::Build {
+                line: args.line,
+                version: args.version.clone(),
+                profile: args.profile,
+                promote: args.promote,
+            };
+            print_lines(&control(cli)?.build(&build).await?);
+            println!("follow it with `kvm-runners status` or `journalctl -fu kvm-runners`");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Update { .. } => {
+            print_lines(&control(cli)?.update().await?);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Upstream(UpstreamCommand::Latest { line }) => upstream_latest(cli, *line).await,
-        Command::Image(ImageCommand::List) => not_built_yet("image list", 6),
+        Command::Image(ImageCommand::List) => {
+            let images = control(cli)?.images().await?;
+            print!("{}", control::image_table(&images, chrono::Utc::now()));
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Image(ImageCommand::Activate { pool, version }) => {
             control(cli)?.activate(pool, version).await?;
             println!("pool {pool} now uses {version}. Idle VMs are replaced a few at a time");
@@ -316,6 +334,12 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
     }
 }
 
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 fn not_built_yet(command: &str, phase: u8) -> Result<ExitCode> {
     bail!("`{command}` is not implemented yet. It comes in phase {phase} of the plan")
 }
@@ -350,9 +374,9 @@ fn cancel_on_signal() -> Result<CancellationToken> {
 async fn build_foreground(cli: &Cli, args: &BuildArgs) -> Result<ExitCode> {
     let arch = HostArch::detect()?;
     builder::check_line(args.line, arch)?;
-    let config = Config::load(cli.config_path())?;
+    let config = Arc::new(Config::load(cli.config_path())?);
     let auth = config.github.auth().map_err(anyhow::Error::msg)?;
-    let client = Client::new(&auth)?;
+    let client = Arc::new(Client::new(&auth)?);
     let version = match &args.version {
         Some(number) => ImageVersion::from_number(args.line, number)
             .with_context(|| format!("{number:?} is not a version. Write it like 20261129.29"))?,
@@ -375,8 +399,8 @@ async fn build_foreground(cli: &Cli, args: &BuildArgs) -> Result<ExitCode> {
 
     let cancel = cancel_on_signal()?;
     let builder = Builder {
-        config: &config,
-        client: &client,
+        config,
+        client,
         arch,
     };
     let folder = builder.build(&id, &cancel).await?;

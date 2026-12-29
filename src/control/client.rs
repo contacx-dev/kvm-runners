@@ -9,7 +9,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Activate, Problem, Status};
+use super::{Activate, Build, Image, Problem, Status};
 
 pub struct Client {
     http: reqwest::Client,
@@ -37,6 +37,21 @@ impl Client {
 
     pub async fn status(&self) -> Result<Status> {
         self.call(Method::GET, "/v1/status", Value::Null).await
+    }
+
+    pub async fn images(&self) -> Result<Vec<Image>> {
+        self.call(Method::GET, "/v1/images", Value::Null).await
+    }
+
+    /// Looks for new images now. Returns what the service does about each line.
+    pub async fn update(&self) -> Result<Vec<String>> {
+        self.call(Method::POST, "/v1/update-check", Value::Null)
+            .await
+    }
+
+    pub async fn build(&self, build: &Build) -> Result<Vec<String>> {
+        let body = serde_json::to_value(build)?;
+        self.call(Method::POST, "/v1/builds", body).await
     }
 
     pub async fn drain(&self, pool: &str) -> Result<()> {

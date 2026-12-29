@@ -3,6 +3,7 @@ source: src/control/mod.rs
 expression: status().table(now())
 ---
 kvm-runners 0.1.0 on bm01 (x64)
+Next check for new images: 2027-01-06T02:00:00Z. Last one: 2d2h ago
 
 POOL      IMAGE                 SIZE  IDLE  BUSY  STARTING  STATE
 ubuntu24  ubuntu24/20261129.29  3     1     1     1         ok

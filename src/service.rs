@@ -1,6 +1,7 @@
 //! `kvm-runners run`: starts the parts of the service and stops them again.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc, watch};
@@ -8,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::arch::HostArch;
+use crate::builder::Builder;
 use crate::config::Config;
 use crate::control::server::{self, Api};
 use crate::files;
@@ -16,8 +18,13 @@ use crate::hostcheck::{self, HostFacts};
 use crate::images::Catalog;
 use crate::notify::Notifier;
 use crate::pool::execute::Executor;
+use crate::pool::rollout::{Progress, Rollout};
 use crate::pool::{Reconciler, View};
+use crate::scheduler::Scheduler;
 use crate::state::StateStore;
+
+/// How often to look at a VM that's being tested.
+const CANARY_POLL: Duration = Duration::from_secs(5);
 
 /// Runs until `cancel`. The VMs keep running after that, and the next start
 /// takes them over.
@@ -56,6 +63,27 @@ pub async fn run(config: Config, arch: HostArch, cancel: CancellationToken) -> R
     let notifier = Notifier::new(&config.notify.webhook_url, &config.host_id);
     let (wake_sender, wake) = mpsc::channel(16);
     let (view_sender, view) = watch::channel(View::default());
+    let (progress_sender, progress) = watch::channel(Progress::default());
+    let (request_sender, requests) = mpsc::channel(1);
+    let scheduler = Scheduler::new(
+        Rollout {
+            config: config.clone(),
+            executor: executor.clone(),
+            state: state.clone(),
+            builder: Arc::new(Builder {
+                config: config.clone(),
+                client: executor.client.clone(),
+                arch,
+            }),
+            notifier: notifier.clone(),
+            guard: guard_result.clone(),
+            wake: wake_sender.clone(),
+            progress: progress_sender,
+            cancel: cancel.clone(),
+            poll: CANARY_POLL,
+        },
+        requests,
+    )?;
     let listener = server::bind(&config.control.socket)?;
     let api = Api {
         config: config.clone(),
@@ -65,6 +93,8 @@ pub async fn run(config: Config, arch: HostArch, cancel: CancellationToken) -> R
         view,
         guard: guard_result.clone(),
         wake: wake_sender,
+        progress,
+        requests: request_sender,
     };
     let reconciler = Reconciler::new(
         config.clone(),
@@ -88,9 +118,10 @@ pub async fn run(config: Config, arch: HostArch, cancel: CancellationToken) -> R
         cancel.cancel();
         result
     };
-    let (result, (), ()) = tokio::join!(
+    let (result, (), (), ()) = tokio::join!(
         control,
         reconciler.run(),
+        scheduler.run(),
         guard.watch(guard_sender, notifier, cancel.clone()),
     );
     info!("stopped. The VMs keep running");

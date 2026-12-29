@@ -289,6 +289,10 @@ fn upstream_settings() {
         );
     }
     assert_error(
+        |c| c.upstream.check_schedule = "0 0 30 2 *".into(),
+        &["upstream.check_schedule", "doesn't exist"],
+    );
+    assert_error(
         |c| c.upstream.timezone = "Mars/Olympus".into(),
         &["upstream.timezone"],
     );

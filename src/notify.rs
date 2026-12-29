@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tracing::warn;
 
+use crate::images::ImageId;
+
 const TRIES: u32 = 4;
 
 /// Slack and Teams show `text` and ignore the rest.
@@ -28,6 +30,17 @@ impl Event {
             version: None,
             message: message.into(),
         }
+    }
+
+    pub fn pool(mut self, name: &str) -> Self {
+        self.pool = Some(name.to_owned());
+        self
+    }
+
+    pub fn image(mut self, image: &ImageId) -> Self {
+        self.image = Some(image.version.line.to_string());
+        self.version = Some(image.folder());
+        self
     }
 }
 
@@ -135,18 +148,18 @@ mod tests {
                 "host_id": "bm01",
                 "event": "crash_loop",
                 "pool": "a",
-                "image": null,
-                "version": null,
+                "image": "ubuntu24",
+                "version": "20261129.29",
                 "message": "It broke.",
             })))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
             .mount(&server)
             .await;
-        let event = Event {
-            pool: Some("a".into()),
-            ..Event::new("crash_loop", "It broke.")
-        };
+        let image = "ubuntu24/20261129.29".parse().unwrap();
+        let event = Event::new("crash_loop", "It broke.")
+            .pool("a")
+            .image(&image);
         let url = format!("{}/hook", server.uri());
         post(&reqwest::Client::new(), &url, "bm01", &event).await;
     }

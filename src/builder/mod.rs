@@ -10,9 +10,11 @@ use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
 use chrono::Utc;
 use nix::sys::statvfs::statvfs;
 use tokio_util::sync::CancellationToken;
@@ -28,9 +30,27 @@ use packer::Packer;
 /// Upstream's folder for Ubuntu images, inside the work folder.
 const UPSTREAM_FOLDER: &str = "src/images/ubuntu";
 
-pub struct Builder<'a> {
-    pub config: &'a Config,
-    pub client: &'a Client,
+/// Packer keeps every Ubuntu cloud image that it has downloaded, and Ubuntu
+/// publishes a new one every few days or weeks.
+const KEEP_DOWNLOADS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How many logs of failed builds to keep for each image line.
+const KEEP_FAILED_LOGS: usize = 20;
+
+/// Builds images. Tests of the code around it use another one.
+#[async_trait]
+pub trait BuildImage: Send + Sync {
+    /// Builds an image and puts it into the catalog with the status `built`.
+    /// Returns its folder. Fails with `Busy` if another process is building.
+    async fn build(&self, id: &ImageId, cancel: &CancellationToken) -> Result<PathBuf>;
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("another build is running on this host")]
+pub struct Busy;
+
+pub struct Builder {
+    pub config: Arc<Config>,
+    pub client: Arc<Client>,
     pub arch: HostArch,
 }
 
@@ -44,10 +64,9 @@ struct Prepared {
     base_image_sha256: String,
 }
 
-impl Builder<'_> {
-    /// Builds an image and puts it into the catalog with the status `built`.
-    /// Returns its folder.
-    pub async fn build(&self, id: &ImageId, cancel: &CancellationToken) -> Result<PathBuf> {
+#[async_trait]
+impl BuildImage for Builder {
+    async fn build(&self, id: &ImageId, cancel: &CancellationToken) -> Result<PathBuf> {
         let started = Instant::now();
         let data_dir = &self.config.data_dir;
         let catalog = Catalog::new(data_dir);
@@ -55,20 +74,23 @@ impl Builder<'_> {
             .with_context(|| format!("can't create {}", data_dir.display()))?;
         // Only one build runs on this host, in the service or from the command
         // line.
-        let _lock = files::lock(&data_dir.join("build.lock"))?
-            .context("another build is running on this host")?;
+        let _lock = files::lock(&data_dir.join("build.lock"))?.ok_or(Busy)?;
         if catalog.dir(id).exists() {
             bail!(
                 "{} exists already. Delete it first to build it again",
                 catalog.dir(id).display()
             );
         }
+        // Whatever is in there is left from a build that was killed, and may be
+        // as large as an image.
+        let build_dir = data_dir.join("build");
+        remove_dir(&build_dir)?;
+        if let Err(e) = delete_old_files(&data_dir.join("packer/cache"), KEEP_DOWNLOADS) {
+            tracing::warn!("can't clean up Packer's downloads: {e}");
+        }
         let packer_version = self.preflight().await?;
 
-        let work = data_dir
-            .join("build")
-            .join(format!("{}-{}", id.version.line, id.folder()));
-        remove_dir(&work)?;
+        let work = build_dir.join(format!("{}-{}", id.version.line, id.folder()));
         // Only for this user, because it holds the build's SSH key.
         DirBuilder::new()
             .recursive(true)
@@ -102,7 +124,9 @@ impl Builder<'_> {
         tracing::info!(image = %id, seconds = started.elapsed().as_secs(), "build finished");
         Ok(folder)
     }
+}
 
+impl Builder {
     /// Checks what a build needs from the host. Returns Packer's version.
     async fn preflight(&self) -> Result<String> {
         let data_dir = &self.config.data_dir;
@@ -304,6 +328,23 @@ fn remove_dir(dir: &Path) -> Result<()> {
     }
 }
 
+/// Deletes the files in a folder that were written longer than `keep` ago.
+fn delete_old_files(folder: &Path, keep: Duration) -> std::io::Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        // It fails for a time in the future.
+        if meta.is_file() && meta.modified()?.elapsed().is_ok_and(|age| age > keep) {
+            tracing::info!("deleting {}", entry.path().display());
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Saves the logs of a failed build. Returns the path of Packer's log, if there
 /// is one.
 fn keep_logs(catalog: &Catalog, id: &ImageId, work: &Path) -> Option<PathBuf> {
@@ -325,7 +366,28 @@ fn keep_logs(catalog: &Catalog, id: &ImageId, work: &Path) -> Option<PathBuf> {
         }
     };
     keep("console.log", format!("{name}.console.log"));
-    keep("build.log", format!("{name}.log"))
+    let log = keep("build.log", format!("{name}.log"));
+    if let Err(e) = keep_newest(&folder, 2 * KEEP_FAILED_LOGS) {
+        tracing::warn!("can't delete old logs in {}: {e}", folder.display());
+    }
+    log
+}
+
+fn keep_newest(folder: &Path, count: usize) -> std::io::Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    let mut files = fs::read_dir(folder)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok((entry.metadata()?.modified()?, entry.path()))
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    files.sort();
+    for (_, old) in files.iter().rev().skip(count) {
+        fs::remove_file(old)?;
+    }
+    Ok(())
 }
 
 /// Finds a file's checksum in the output of `sha256sum`.
@@ -380,6 +442,26 @@ mod tests {
         assert!(log.starts_with(dir.path().join("images/ubuntu24/_failed")));
         assert_eq!(fs::read_to_string(log).unwrap(), "log");
         assert!(catalog.list(ImageLine::Ubuntu24).unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_downloads_and_logs_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("cache");
+        delete_old_files(&folder, KEEP_DOWNLOADS).unwrap();
+        keep_newest(&folder, 1).unwrap();
+        fs::create_dir_all(folder.join("port")).unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        for (name, days) in [("a.iso", 31), ("b.iso", 29), ("c.iso", 0)] {
+            let file = File::create(folder.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - days * day)
+                .unwrap();
+        }
+        delete_old_files(&folder, KEEP_DOWNLOADS).unwrap();
+        assert!(!folder.join("a.iso").exists() && folder.join("port").exists());
+        fs::remove_dir(folder.join("port")).unwrap();
+        keep_newest(&folder, 1).unwrap();
+        assert!(!folder.join("b.iso").exists() && folder.join("c.iso").exists());
     }
 
     #[test]

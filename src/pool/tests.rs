@@ -1,6 +1,8 @@
 //! The reconcile loop against a fake GitHub and a fake hypervisor, with a clock
 //! that the tests set.
 
+mod updates;
+
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::plan::RunnerState;
@@ -23,6 +25,7 @@ struct Setup {
     state: Arc<StateStore>,
     config: Arc<Config>,
     guard: watch::Sender<guard::Checked>,
+    notifier: Notifier,
     events: UnboundedReceiver<Event>,
     reconciler: Reconciler,
     now: DateTime<Utc>,
@@ -37,9 +40,14 @@ impl Setup {
     /// A pool "ubuntu24" with `size` VMs, and two images, of which `NEW` is
     /// active.
     async fn new(size: u32) -> Self {
+        Self::with(size, |_| {}).await
+    }
+
+    async fn with(size: u32, change: impl FnOnce(&mut Config)) -> Self {
         let mut config =
             Config::parse(include_str!("../../packaging/config.example.toml")).unwrap();
         config.pools[0].size = size;
+        change(&mut config);
         let config = Arc::new(config);
         let dir = tempfile::tempdir().unwrap();
         let github = FakeGithub::start().await;
@@ -67,7 +75,7 @@ impl Setup {
             blocked_by: Vec::new(),
         });
         let (notifier, events) = Notifier::for_tests();
-        let reconciler = reconciler(&config, &executor, &state, &guard, notifier);
+        let reconciler = reconciler(&config, &executor, &state, &guard, notifier.clone());
         Self {
             github,
             hypervisor,
@@ -75,6 +83,7 @@ impl Setup {
             state,
             config,
             guard,
+            notifier,
             events,
             reconciler,
             // `VmRecord::created_at` is the real time.
@@ -85,15 +94,13 @@ impl Setup {
 
     /// The daemon is killed and starts again.
     fn restart(&mut self) {
-        let (notifier, events) = Notifier::for_tests();
-        self.events = events;
         self.state = Arc::new(StateStore::load(self.dir.path()).unwrap());
         self.reconciler = reconciler(
             &self.config,
             &self.executor,
             &self.state,
             &self.guard,
-            notifier,
+            self.notifier.clone(),
         );
     }
 
@@ -123,12 +130,16 @@ impl Setup {
 
     async fn filled(size: u32) -> Self {
         let mut setup = Self::new(size).await;
-        while setup.vms().len() < size as usize {
-            setup.pass(10).await;
-        }
-        setup.all_online();
-        setup.pass(10).await;
+        setup.fill().await;
         setup
+    }
+
+    async fn fill(&mut self) {
+        while self.vms().len() < self.config.pools[0].size as usize {
+            self.pass(10).await;
+        }
+        self.all_online();
+        self.pass(10).await;
     }
 
     fn sent(&mut self) -> Vec<&'static str> {

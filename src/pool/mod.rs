@@ -1,13 +1,15 @@
 //! Keeps each pool at its size (PLAN §7.6): look, `plan`, act, again and again.
 
+mod canary;
 pub mod execute;
 #[cfg(test)]
 mod host_test;
 mod observe;
 pub mod plan;
-mod rollout;
+pub mod rollout;
 #[cfg(test)]
 mod tests;
+mod tidy;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -285,8 +287,10 @@ impl Reconciler {
             Some(fallback) => {
                 self.state
                     .update_pool(pool, |state| state.activate(fallback))?;
-                if let Err(e) = self.executor.catalog.mark(&image, Status::Failed) {
-                    warn!("can't mark {image} as failed: {e:#}");
+                for (image, status) in [(image, Status::Failed), (fallback, Status::Active)] {
+                    if let Err(e) = self.executor.catalog.mark(&image, status) {
+                        warn!("can't mark {image} as {}: {e:#}", status.as_str());
+                    }
                 }
                 (
                     "rollback",
@@ -304,12 +308,8 @@ impl Reconciler {
         };
         self.tracker.crash_loop_handled(pool);
         warn!("{message}");
-        self.notifier.send(Event {
-            pool: Some(pool.to_owned()),
-            image: Some(image.version.line.to_string()),
-            version: Some(image.folder()),
-            ..Event::new(event, message)
-        });
+        self.notifier
+            .send(Event::new(event, message).pool(pool).image(&image));
         Ok(())
     }
 }

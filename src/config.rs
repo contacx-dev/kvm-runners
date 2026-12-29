@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::Utc;
+use croner::Cron;
 use croner::parser::{CronParser, Seconds, Year};
 use globset::{GlobBuilder, GlobMatcher};
 use regex::Regex;
@@ -602,11 +604,7 @@ impl Config {
                 self.upstream.repo
             ));
         }
-        let cron = CronParser::builder()
-            .seconds(Seconds::Disallowed)
-            .year(Year::Disallowed)
-            .build();
-        if let Err(e) = cron.parse(&self.upstream.check_schedule) {
+        if let Err(e) = parse_cron(&self.upstream.check_schedule) {
             report.error(format!(
                 "upstream.check_schedule is {:?}, which is not a 5-field cron schedule, such as \
                  \"0 2 * * WED\": {e}",
@@ -763,6 +761,20 @@ impl Config {
                 report.error(format!("{field} is 0. It must be at least 1"));
             }
         }
+    }
+}
+
+/// `upstream.check_schedule`: minute, hour, day of the month, month and weekday.
+pub fn parse_cron(schedule: &str) -> Result<Cron, String> {
+    let cron = CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .year(Year::Disallowed)
+        .build()
+        .parse(schedule)
+        .map_err(|e| e.to_string())?;
+    match cron.find_next_occurrence(&Utc::now(), false) {
+        Ok(_) => Ok(cron),
+        Err(_) => Err("it names a date that doesn't exist".into()),
     }
 }
 

@@ -16,6 +16,8 @@ use crate::upstream::ImageVersion;
 
 const META: &str = "image.json";
 const MINIMAL_SUFFIX: &str = "-minimal";
+/// An image that's being deleted. The leading dot keeps it out of the catalog.
+const DELETED: &str = ".deleted-";
 
 /// An image that is or can be in the catalog. Written as
 /// `ubuntu24/20261129.29-minimal`.
@@ -81,12 +83,36 @@ impl From<ImageId> for String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    /// Not tested yet.
     Built,
+    /// Being tested.
     Canary,
+    /// Passed its test and waits for approval.
     Ready,
+    /// In use, or it was until a moment ago.
     Active,
+    /// Not in use any more, or a newer one passed its test first.
     Retired,
+    /// Failed its test, or its VMs never came online.
     Failed,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Built => "built",
+            Self::Canary => "canary",
+            Self::Ready => "ready",
+            Self::Active => "active",
+            Self::Retired => "retired",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Whether the image may still go live.
+    pub fn is_pending(self) -> bool {
+        matches!(self, Self::Built | Self::Canary | Self::Ready)
+    }
 }
 
 /// `image.json`.
@@ -208,8 +234,37 @@ impl Catalog {
         let mut meta = self
             .get(id)?
             .with_context(|| format!("there is no image {id}"))?;
+        if meta.status == status {
+            return Ok(());
+        }
         meta.status = status;
         write_meta(&self.dir(id), &meta)
+    }
+
+    /// Takes an image out of the catalog at once. `clean_up` then frees its
+    /// space, which may take a while.
+    pub fn remove(&self, id: &ImageId) -> Result<()> {
+        let to = self
+            .root
+            .join(id.version.line.as_str())
+            .join(format!("{DELETED}{}", id.folder()));
+        std::fs::rename(self.dir(id), to).with_context(|| format!("can't delete image {id}"))
+    }
+
+    /// Deletes what `remove` took out, now or before a crash.
+    pub fn clean_up(&self, line: ImageLine) -> Result<()> {
+        let entries = match std::fs::read_dir(self.root.join(line.as_str())) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            entries => entries.with_context(|| format!("can't list the images of {line}"))?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(DELETED) {
+                std::fs::remove_dir_all(entry.path())
+                    .with_context(|| format!("can't delete {}", entry.path().display()))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -295,6 +350,24 @@ mod tests {
         let missing = id("ubuntu24/20250101.1", Profile::Full);
         assert_eq!(catalog.get(&missing).unwrap(), None);
         assert!(catalog.mark(&missing, Status::Active).is_err());
+    }
+
+    #[test]
+    fn a_removed_image_is_gone_at_once_and_deleted_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(dir.path());
+        catalog.clean_up(ImageLine::Ubuntu24).unwrap();
+        let id = id("ubuntu24/20261129.29", Profile::Minimal);
+        insert(&catalog, dir.path(), &id).unwrap();
+        catalog.remove(&id).unwrap();
+        assert!(catalog.remove(&id).is_err());
+        assert!(catalog.list(ImageLine::Ubuntu24).unwrap().is_empty());
+        let line = dir.path().join("images/ubuntu24");
+        assert_eq!(std::fs::read_dir(&line).unwrap().count(), 1);
+        insert(&catalog, dir.path(), &id).unwrap();
+        catalog.clean_up(ImageLine::Ubuntu24).unwrap();
+        assert_eq!(std::fs::read_dir(&line).unwrap().count(), 1);
+        assert!(catalog.get(&id).unwrap().is_some());
     }
 
     #[test]

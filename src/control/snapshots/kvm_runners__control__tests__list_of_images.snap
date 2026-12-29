@@ -1,0 +1,7 @@
+---
+source: src/control/mod.rs
+expression: "image_table(&images, now())"
+---
+IMAGE                 STATUS   POOLS  DISK      AGE
+ubuntu24/20261129.29  retired  -      54.0 GiB  8d0h
+ubuntu24/20261206.31  active   a, b   54.0 GiB  8d0h

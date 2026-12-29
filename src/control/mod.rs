@@ -3,8 +3,12 @@
 pub mod client;
 pub mod server;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::arch::ImageLine;
+use crate::config::Profile;
+use crate::pool::rollout::Activity;
 
 /// The answer to `GET /v1/status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,8 +21,57 @@ pub struct Status {
     /// Why it couldn't look since then.
     pub error: Option<String>,
     pub public_repos: PublicRepos,
+    pub updates: Updates,
     pub pools: Vec<Pool>,
     pub vms: Vec<Vm>,
+}
+
+/// New images: when the service looks for them, and what it does about them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Updates {
+    /// When the last finished check started.
+    pub last_check: Option<DateTime<Utc>>,
+    pub next_check: Option<DateTime<Utc>>,
+    /// `None` if it's doing nothing.
+    pub doing: Option<Doing>,
+    /// Images that passed their test and wait for approval.
+    pub ready: Vec<ReadyImage>,
+    pub failures: Vec<Failure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Doing {
+    pub activity: Activity,
+    pub image: Option<String>,
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadyImage {
+    pub image: String,
+    /// One command for each pool.
+    pub approve: Vec<String>,
+}
+
+/// A release that couldn't be built, or whose image didn't pass its test.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Failure {
+    pub image: String,
+    pub tries: u32,
+    pub last_try: DateTime<Utc>,
+    pub given_up: bool,
+}
+
+/// One entry of the answer to `GET /v1/images`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    pub image: String,
+    pub status: crate::images::Status,
+    /// The pools that use it.
+    pub pools: Vec<String>,
+    pub built_at: DateTime<Utc>,
+    pub runner_version: String,
+    pub disk_bytes: u64,
 }
 
 /// The last result of the public repo guard.
@@ -73,6 +126,16 @@ struct Activate {
     version: String,
 }
 
+/// The body of `POST /v1/builds`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Build {
+    pub line: ImageLine,
+    /// Such as `20261129.29`. The latest one if it's left out.
+    pub version: Option<String>,
+    pub profile: Option<Profile>,
+    pub promote: bool,
+}
+
 /// The body of every answer that isn't a success.
 #[derive(Debug, Serialize, Deserialize)]
 struct Problem {
@@ -110,6 +173,8 @@ impl Status {
                 self.public_repos.blocked_by.join(", ")
             );
         }
+
+        text += &self.updates.lines(now);
 
         let pools = self.pools.iter().map(|pool| {
             let count = |state: VmState| {
@@ -161,6 +226,76 @@ impl Status {
             "ok"
         }
     }
+}
+
+impl Updates {
+    fn lines(&self, now: DateTime<Utc>) -> String {
+        let mut text = String::new();
+        if let Some(doing) = &self.doing {
+            let what = match (doing.activity, &doing.image) {
+                (Activity::Checking, _) => "Looking for new images".to_owned(),
+                (Activity::Building, image) => format!("Building {}", or_an_image(image)),
+                (Activity::Testing, image) => format!("Testing {}", or_an_image(image)),
+            };
+            text += &format!("{what} for {}\n", age(doing.since, now));
+        } else if let Some(next) = self.next_check {
+            let last = self.last_check.map_or_else(
+                || "never".to_owned(),
+                |last| format!("{} ago", age(last, now)),
+            );
+            text += &format!(
+                "Next check for new images: {}. Last one: {last}\n",
+                next.to_rfc3339_opts(SecondsFormat::Secs, true)
+            );
+        }
+        for ready in &self.ready {
+            text += &format!(
+                "WAITING: {} passed its test. To roll it out:\n",
+                ready.image
+            );
+            for command in &ready.approve {
+                text += &format!("  {command}\n");
+            }
+        }
+        for failure in &self.failures {
+            let next = if failure.given_up {
+                "It isn't tried again"
+            } else {
+                "It's tried again later"
+            };
+            text += &format!(
+                "FAILED: {} {} times, last {} ago. {next}\n",
+                failure.image,
+                failure.tries,
+                age(failure.last_try, now)
+            );
+        }
+        text
+    }
+}
+
+fn or_an_image(image: &Option<String>) -> &str {
+    image.as_deref().unwrap_or("an image")
+}
+
+/// The list of images for people.
+pub fn image_table(images: &[Image], now: DateTime<Utc>) -> String {
+    if images.is_empty() {
+        return "There are no images yet\n".to_owned();
+    }
+    let rows = images.iter().map(|image| {
+        [
+            image.image.clone(),
+            image.status.as_str().to_owned(),
+            match image.pools.as_slice() {
+                [] => "-".to_owned(),
+                pools => pools.join(", "),
+            },
+            format!("{:.1} GiB", image.disk_bytes as f64 / f64::from(1 << 30)),
+            age(image.built_at, now),
+        ]
+    });
+    table(["IMAGE", "STATUS", "POOLS", "DISK", "AGE"], rows)
 }
 
 /// Columns that are as wide as their longest value.
@@ -220,6 +355,11 @@ mod tests {
                 checked_at: now(),
                 blocked_by: Vec::new(),
             },
+            updates: Updates {
+                last_check: Some(now() - chrono::Duration::hours(50)),
+                next_check: Some("2027-01-06T02:00:00Z".parse().unwrap()),
+                ..Updates::default()
+            },
             pools: vec![
                 Pool {
                     name: "ubuntu24".into(),
@@ -261,6 +401,45 @@ mod tests {
         status.error = Some("can't list the runners on GitHub: timeout".into());
         status.public_repos.blocked_by = vec!["my-org/website".into()];
         status.vms.clear();
+        status.updates.failures = vec![Failure {
+            image: "ubuntu26/20261214.36".into(),
+            tries: 2,
+            last_try: now() - chrono::Duration::hours(3),
+            given_up: false,
+        }];
         insta::assert_snapshot!(status.table(now()));
+    }
+
+    #[test]
+    fn status_during_an_update() {
+        let mut status = status();
+        status.updates.doing = Some(Doing {
+            activity: Activity::Building,
+            image: Some("ubuntu26/20261214.36".into()),
+            since: now() - chrono::Duration::minutes(35),
+        });
+        status.updates.ready = vec![ReadyImage {
+            image: "ubuntu24/20261206.31".into(),
+            approve: vec!["kvm-runners image activate ubuntu24 20261206.31".into()],
+        }];
+        insta::assert_snapshot!(status.table(now()));
+    }
+
+    #[test]
+    fn list_of_images() {
+        let image = |image: &str, status, pools: &[&str]| Image {
+            image: image.into(),
+            status,
+            pools: pools.iter().map(|s| s.to_string()).collect(),
+            built_at: now() - chrono::Duration::days(8),
+            runner_version: "2.339.1".into(),
+            disk_bytes: 58_000_000_000,
+        };
+        use crate::images::Status::{Active, Retired};
+        let images = [
+            image("ubuntu24/20261129.29", Retired, &[]),
+            image("ubuntu24/20261206.31", Active, &["a", "b"]),
+        ];
+        insta::assert_snapshot!(image_table(&images, now()));
     }
 }

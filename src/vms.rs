@@ -20,6 +20,16 @@ pub fn prefix(host_id: &str) -> String {
     format!("kvmr-{host_id}-")
 }
 
+/// The VM that tests a new image. The pools' prefix doesn't match it, so the
+/// reconciler leaves it alone.
+pub fn canary_prefix(host_id: &str) -> String {
+    format!("canary-{host_id}-")
+}
+
+pub fn new_canary_name(host_id: &str) -> String {
+    format!("{}{:08x}", canary_prefix(host_id), rand::random::<u32>())
+}
+
 pub fn new_name(host_id: &str, pool: &str) -> String {
     format!("{}{pool}-{:08x}", prefix(host_id), rand::random::<u32>())
 }
@@ -77,6 +87,10 @@ impl VmStore {
         Self {
             root: data_dir.join("vms"),
         }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn folder(&self, name: &str) -> VmFolder {

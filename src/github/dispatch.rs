@@ -40,6 +40,13 @@ impl Client {
         .await
     }
 
+    /// Stops a run whose job may still wait for a runner.
+    pub async fn cancel_workflow_run(&self, repo: &str, id: u64) -> Result<()> {
+        let path = format!("/repos/{repo}/actions/runs/{id}/cancel");
+        let _: serde_json::Value = self.post(&path, &json!({})).await?;
+        Ok(())
+    }
+
     pub async fn workflow_run(&self, repo: &str, id: u64) -> Result<WorkflowRun> {
         self.get(&format!("/repos/{repo}/actions/runs/{id}")).await
     }
