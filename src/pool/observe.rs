@@ -213,6 +213,12 @@ pub async fn observe(
         }
         if matches!(runner, RunnerState::Idle | RunnerState::Busy) {
             if track.last_online.is_none() {
+                // One that was online before this process started says nothing
+                // about how long that took.
+                if !new {
+                    let took = (now - record.created_at).as_seconds_f64();
+                    executor.counters.vm_online(&record.pool, took);
+                }
                 info!(
                     vm = record.name,
                     pool = record.pool,

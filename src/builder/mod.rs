@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::Utc;
-use nix::sys::statvfs::statvfs;
 use tokio_util::sync::CancellationToken;
 
 use crate::arch::{HostArch, ImageLine};
 use crate::config::{Config, IMAGE_DISK_GB, Profile};
+use crate::disk::Space;
 use crate::files;
 use crate::github::{Client, runner_asset};
 use crate::images::{Catalog, ImageId, ImageMeta, Status};
@@ -130,8 +130,7 @@ impl Builder {
     /// Checks what a build needs from the host. Returns Packer's version.
     async fn preflight(&self) -> Result<String> {
         let data_dir = &self.config.data_dir;
-        let disk = statvfs(data_dir).context("can't read the free disk space")?;
-        let free_gb = disk.blocks_available() as u64 * disk.fragment_size() as u64 / (1 << 30);
+        let free_gb = Space::of(data_dir)?.available_gb();
         let needed_gb = self.config.build.min_free_disk_gb;
         if free_gb < needed_gb {
             bail!(

@@ -12,10 +12,11 @@ use crate::arch::HostArch;
 use crate::builder::Builder;
 use crate::config::Config;
 use crate::control::server::{self, Api};
+use crate::disk;
 use crate::files;
 use crate::guard::Guard;
 use crate::hostcheck::{self, HostFacts};
-use crate::images::Catalog;
+use crate::metrics;
 use crate::notify::Notifier;
 use crate::pool::execute::Executor;
 use crate::pool::rollout::{Progress, Rollout};
@@ -84,18 +85,19 @@ pub async fn run(config: Config, arch: HostArch, cancel: CancellationToken) -> R
         },
         requests,
     )?;
+    let metrics_listener = metrics::bind(&config.metrics.listen).await?;
     let listener = server::bind(&config.control.socket)?;
-    let api = Api {
+    let api = Arc::new(Api {
         config: config.clone(),
         arch,
         state: state.clone(),
-        catalog: Catalog::new(data_dir),
+        executor: executor.clone(),
         view,
         guard: guard_result.clone(),
         wake: wake_sender,
         progress,
         requests: request_sender,
-    };
+    });
     let reconciler = Reconciler::new(
         config.clone(),
         executor,
@@ -113,13 +115,20 @@ pub async fn run(config: Config, arch: HostArch, cancel: CancellationToken) -> R
         env!("CARGO_PKG_VERSION")
     );
     let control = async {
-        let result = server::serve(listener, api, cancel.clone()).await;
+        let result = server::serve(listener, api.clone(), cancel.clone()).await;
         // Without it nobody can control the service, so the rest stops too.
         cancel.cancel();
         result
     };
-    let (result, (), (), ()) = tokio::join!(
+    let metrics = async {
+        if let Err(e) = metrics::serve(metrics_listener, api.clone(), cancel.clone()).await {
+            error!("{e:#}");
+        }
+    };
+    let (result, (), (), (), (), ()) = tokio::join!(
         control,
+        metrics,
+        disk::watch(data_dir, notifier.clone(), cancel.clone()),
         reconciler.run(),
         scheduler.run(),
         guard.watch(guard_sender, notifier, cancel.clone()),

@@ -1,0 +1,100 @@
+---
+source: src/control/mod.rs
+expression: "render(&status, &images, &counters, Some(disk))"
+---
+# HELP kvmr_info The version of kvm-runners. Always 1.
+# TYPE kvmr_info gauge
+kvmr_info{version="0.1.0"} 1
+# HELP kvmr_pool_desired The size of the pool in the config.
+# TYPE kvmr_pool_desired gauge
+kvmr_pool_desired{pool="ubuntu24"} 3
+kvmr_pool_desired{pool="new"} 1
+# HELP kvmr_pool_vms The VMs of the pool in each state.
+# TYPE kvmr_pool_vms gauge
+kvmr_pool_vms{pool="ubuntu24",state="starting"} 1
+kvmr_pool_vms{pool="ubuntu24",state="idle"} 1
+kvmr_pool_vms{pool="ubuntu24",state="busy"} 1
+kvmr_pool_vms{pool="ubuntu24",state="stopping"} 0
+kvmr_pool_vms{pool="ubuntu24",state="ended"} 0
+kvmr_pool_vms{pool="new",state="starting"} 0
+kvmr_pool_vms{pool="new",state="idle"} 0
+kvmr_pool_vms{pool="new",state="busy"} 0
+kvmr_pool_vms{pool="new",state="stopping"} 0
+kvmr_pool_vms{pool="new",state="ended"} 0
+# HELP kvmr_runner_busy The runners of the pool that have a job.
+# TYPE kvmr_runner_busy gauge
+kvmr_runner_busy{pool="ubuntu24"} 1
+kvmr_runner_busy{pool="new"} 0
+# HELP kvmr_pool_paused 1 if someone drained the pool.
+# TYPE kvmr_pool_paused gauge
+kvmr_pool_paused{pool="ubuntu24"} 0
+kvmr_pool_paused{pool="new"} 0
+# HELP kvmr_pool_crash_loop 1 if the pool starts no VMs, because too many in a row never came online.
+# TYPE kvmr_pool_crash_loop gauge
+kvmr_pool_crash_loop{pool="ubuntu24"} 0
+kvmr_pool_crash_loop{pool="new"} 0
+# HELP kvmr_vm_boot_to_online_seconds The time from the creation of a VM until its runner is online.
+# TYPE kvmr_vm_boot_to_online_seconds histogram
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="15"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="30"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="45"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="60"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="90"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="120"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="180"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="300"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="600"} 2
+kvmr_vm_boot_to_online_seconds_bucket{pool="ubuntu24",le="+Inf"} 3
+kvmr_vm_boot_to_online_seconds_sum{pool="ubuntu24"} 778.5
+kvmr_vm_boot_to_online_seconds_count{pool="ubuntu24"} 3
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="15"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="30"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="45"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="60"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="90"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="120"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="180"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="300"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="600"} 0
+kvmr_vm_boot_to_online_seconds_bucket{pool="new",le="+Inf"} 0
+kvmr_vm_boot_to_online_seconds_sum{pool="new"} 0
+kvmr_vm_boot_to_online_seconds_count{pool="new"} 0
+# HELP kvmr_vm_failures_total VMs that never took a job.
+# TYPE kvmr_vm_failures_total counter
+kvmr_vm_failures_total{pool="ubuntu24",reason="start"} 0
+kvmr_vm_failures_total{pool="ubuntu24",reason="ended_early"} 1
+kvmr_vm_failures_total{pool="ubuntu24",reason="register_timeout"} 0
+kvmr_vm_failures_total{pool="new",reason="start"} 0
+kvmr_vm_failures_total{pool="new",reason="ended_early"} 0
+kvmr_vm_failures_total{pool="new",reason="register_timeout"} 0
+# HELP kvmr_build_duration_seconds How long the build of each image took.
+# TYPE kvmr_build_duration_seconds gauge
+kvmr_build_duration_seconds{image="ubuntu24/20261129.29"} 4900
+# HELP kvmr_build_failures_total New images that couldn't be built, or didn't pass their test.
+# TYPE kvmr_build_failures_total counter
+kvmr_build_failures_total{stage="build"} 0
+kvmr_build_failures_total{stage="canary"} 1
+# HELP kvmr_last_update_check_timestamp When the last finished check for new images started.
+# TYPE kvmr_last_update_check_timestamp gauge
+kvmr_last_update_check_timestamp 1798365600
+# HELP kvmr_active_image_info The active image of the pool. Always 1.
+# TYPE kvmr_active_image_info gauge
+kvmr_active_image_info{pool="ubuntu24",version="ubuntu24/20261129.29"} 1
+# HELP kvmr_ready_image_info An image that waits for approval. Always 1.
+# TYPE kvmr_ready_image_info gauge
+kvmr_ready_image_info{line="ubuntu24",version="ubuntu24/20261206.31"} 1
+# HELP kvmr_public_repo_block 1 if no VMs start, because a public repo that isn't allowed can reach the runners.
+# TYPE kvmr_public_repo_block gauge
+kvmr_public_repo_block 0
+# HELP kvmr_public_repo_check_timestamp When the service last checked which public repos can reach the runners.
+# TYPE kvmr_public_repo_check_timestamp gauge
+kvmr_public_repo_check_timestamp 1798545600
+# HELP kvmr_last_look_timestamp When the service last compared its VMs with GitHub.
+# TYPE kvmr_last_look_timestamp gauge
+kvmr_last_look_timestamp 1798545600
+# HELP kvmr_disk_size_bytes The size of the disk that holds data_dir.
+# TYPE kvmr_disk_size_bytes gauge
+kvmr_disk_size_bytes 1000
+# HELP kvmr_disk_available_bytes The free space on the disk that holds data_dir.
+# TYPE kvmr_disk_available_bytes gauge
+kvmr_disk_available_bytes 400

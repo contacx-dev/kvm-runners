@@ -70,6 +70,7 @@ pub struct Image {
     /// The pools that use it.
     pub pools: Vec<String>,
     pub built_at: DateTime<Utc>,
+    pub build_seconds: u64,
     pub runner_version: String,
     pub disk_bytes: u64,
 }
@@ -143,7 +144,15 @@ struct Problem {
 }
 
 impl VmState {
-    fn as_str(self) -> &'static str {
+    pub const ALL: [Self; 5] = [
+        Self::Starting,
+        Self::Idle,
+        Self::Busy,
+        Self::Stopping,
+        Self::Ended,
+    ];
+
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Starting => "starting",
             Self::Idle => "idle",
@@ -331,6 +340,8 @@ fn age(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::Space;
+    use crate::metrics::{BuildFailure, Counters, VmFailure, render};
 
     fn now() -> DateTime<Utc> {
         "2026-12-29T12:00:00Z".parse().unwrap()
@@ -426,12 +437,42 @@ mod tests {
     }
 
     #[test]
+    fn metrics_page() {
+        let mut status = status();
+        status.updates.ready = vec![ReadyImage {
+            image: "ubuntu24/20261206.31".into(),
+            approve: Vec::new(),
+        }];
+        let images = [Image {
+            image: "ubuntu24/20261129.29".into(),
+            status: crate::images::Status::Active,
+            pools: vec!["ubuntu24".into()],
+            built_at: now(),
+            build_seconds: 4900,
+            runner_version: "2.339.1".into(),
+            disk_bytes: 1,
+        }];
+        let counters = Counters::default();
+        for seconds in [33.0, 45.0, 700.5] {
+            counters.vm_online("ubuntu24", seconds);
+        }
+        counters.vm_failed("ubuntu24", VmFailure::EndedEarly);
+        counters.build_failed(BuildFailure::Canary);
+        let disk = Space {
+            size: 1000,
+            available: 400,
+        };
+        insta::assert_snapshot!(render(&status, &images, &counters, Some(disk)));
+    }
+
+    #[test]
     fn list_of_images() {
         let image = |image: &str, status, pools: &[&str]| Image {
             image: image.into(),
             status,
             pools: pools.iter().map(|s| s.to_string()).collect(),
             built_at: now() - chrono::Duration::days(8),
+            build_seconds: 4900,
             runner_version: "2.339.1".into(),
             disk_bytes: 58_000_000_000,
         };

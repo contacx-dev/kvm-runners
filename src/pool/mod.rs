@@ -28,6 +28,7 @@ use crate::config::Config;
 use crate::github;
 use crate::guard;
 use crate::images::{ImageId, Status};
+use crate::metrics::VmFailure;
 use crate::notify::{Event, Notifier};
 use crate::state::StateStore;
 use crate::vms::{self, VmRecord};
@@ -180,7 +181,7 @@ impl Reconciler {
             Action::Cleanup { vm, failed } => {
                 let record = record(&vm)?;
                 if failed {
-                    self.vm_failed(record, "it ended before its runner came online");
+                    self.vm_failed(record, VmFailure::EndedEarly);
                 }
                 let removed = self.executor.remove(&vm, Some(record.runner_id)).await;
                 match removed.as_ref().map_err(|e| e.downcast_ref()) {
@@ -210,7 +211,7 @@ impl Reconciler {
                 let record = record(&vm)?;
                 warn!(vm, pool = record.pool, ?reason, "destroying a VM");
                 if reason == KillReason::RegisterTimeout {
-                    self.vm_failed(record, "its runner didn't come online in time");
+                    self.vm_failed(record, VmFailure::RegisterTimeout);
                 }
                 self.executor.remove(&vm, Some(record.runner_id)).await?;
             }
@@ -256,13 +257,17 @@ impl Reconciler {
                 Ok(())
             }
             Err(e) => {
+                self.executor
+                    .counters
+                    .vm_failed(&pool.name, VmFailure::Start);
                 let delay = self.tracker.spawn_failed(&pool.name, now);
                 Err(e.context(format!("trying again in {} s", delay.num_seconds())))
             }
         }
     }
 
-    fn vm_failed(&mut self, record: &VmRecord, why: &str) {
+    fn vm_failed(&mut self, record: &VmRecord, why: VmFailure) {
+        self.executor.counters.vm_failed(&record.pool, why);
         let failures = self
             .tracker
             .vm_failed(&record.name, &record.pool, record.image);

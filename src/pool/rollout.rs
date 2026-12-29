@@ -17,6 +17,7 @@ use crate::builder::{self, BuildImage};
 use crate::config::{BuildConfig, Config, PoolConfig};
 use crate::guard;
 use crate::images::{ImageId, Status};
+use crate::metrics::BuildFailure;
 use crate::notify::{Event, Notifier};
 use crate::state::{Failure, StateStore};
 use crate::upstream::{self, ImageVersion};
@@ -419,10 +420,15 @@ impl Rollout {
 
     fn report_failure(&self, image: &ImageId, e: &anyhow::Error, next: &str) -> Result<()> {
         // With an image, the build has worked.
-        let (event, what) = match self.executor.catalog.get(image)? {
-            None => ("build_failed", "couldn't be built"),
-            Some(_) => ("canary_failed", "didn't pass its test"),
+        let (event, what, failure) = match self.executor.catalog.get(image)? {
+            None => ("build_failed", "couldn't be built", BuildFailure::Build),
+            Some(_) => (
+                "canary_failed",
+                "didn't pass its test",
+                BuildFailure::Canary,
+            ),
         };
+        self.executor.counters.build_failed(failure);
         let message = format!("{image} {what}, so the pools keep their image. {next}\n{e:#}");
         warn!("{message}");
         self.notifier.send(Event::new(event, message).image(image));

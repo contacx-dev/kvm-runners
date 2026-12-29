@@ -14,6 +14,7 @@ use crate::config::{Config, RunnerScope};
 use crate::github::{Client, Secret};
 use crate::images::{Catalog, ImageId};
 use crate::pool::execute::{Executor, NewVm};
+use crate::vms;
 
 fn connect(config: &Config) -> Result<(Client, RunnerScope)> {
     let scope = config.github.scope().map_err(anyhow::Error::msg)?;
@@ -86,7 +87,7 @@ pub async fn spawn(config: &Config, executor: &Executor, args: &SpawnArgs) -> Re
         args.image.as_deref(),
     )?;
     // Without the prefix of the service's own VMs, the service leaves it alone.
-    let name = format!("debug-{}-{:08x}", config.host_id, rand::random::<u32>());
+    let name = vms::new_debug_name(&config.host_id);
     let labels = match args.labels.as_slice() {
         [] => std::slice::from_ref(&name),
         labels => labels,

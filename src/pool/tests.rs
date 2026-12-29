@@ -7,13 +7,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::plan::RunnerState;
 use super::*;
-use crate::config::{Profile, RunnerScope};
-use crate::github::Client;
+use crate::config::Profile;
 use crate::github::fake::FakeGithub;
 use crate::hypervisor::Hypervisor;
 use crate::hypervisor::fake::FakeHypervisor;
 use crate::images::{Catalog, ImageMeta};
-use crate::vms::VmStore;
 
 const OLD: &str = "ubuntu24/20261122.1";
 const NEW: &str = "ubuntu24/20261129.29";
@@ -52,14 +50,8 @@ impl Setup {
         let dir = tempfile::tempdir().unwrap();
         let github = FakeGithub::start().await;
         let hypervisor = Arc::new(FakeHypervisor::default());
-        let executor = Arc::new(Executor {
-            client: Arc::new(Client::for_tests(&github.url())),
-            scope: RunnerScope::Org("my-org".into()),
-            hypervisor: hypervisor.clone(),
-            vms: VmStore::new(dir.path()),
-            catalog: Catalog::new(dir.path()),
-            failed_vms: dir.path().join("failed-vms"),
-        });
+        let executor = Executor::for_tests(&github.url(), hypervisor.clone(), dir.path());
+        let executor = Arc::new(executor);
         for id in [OLD, NEW].map(image) {
             add_image(&executor.catalog, dir.path(), &id);
         }
@@ -328,6 +320,9 @@ async fn an_image_that_never_registers_is_rolled_back() {
     let meta = setup.executor.catalog.get(&image(NEW)).unwrap().unwrap();
     assert_eq!(meta.status, Status::Failed);
     assert_eq!(setup.sent(), ["rollback"]);
+    let timeouts = VmFailure::RegisterTimeout;
+    let counters = &setup.executor.counters;
+    assert_eq!(counters.vm_failures("ubuntu24", timeouts), 6);
 
     // The old image fails too. There's nothing left to go back to.
     setup.minutes(60).await;
@@ -360,6 +355,9 @@ async fn vms_that_end_at_once_count_as_failed_and_leave_their_console() {
     assert_eq!(setup.sent(), ["crash_loop"]);
     let kept = std::fs::read_dir(&setup.executor.failed_vms).unwrap();
     assert_eq!(kept.count(), 5);
+    let counters = &setup.executor.counters;
+    assert_eq!(counters.vm_failures("ubuntu24", VmFailure::EndedEarly), 5);
+    assert_eq!(counters.boots("ubuntu24"), 0);
     assert!(setup.github.names().is_empty());
 }
 
@@ -427,6 +425,8 @@ async fn failed_starts_are_tried_less_and_less_often() {
         tries += setup.github.last_id() - before;
     }
     assert!((3..=8).contains(&tries), "{tries} tries in 10 minutes");
+    let counters = &setup.executor.counters;
+    assert_eq!(counters.vm_failures("ubuntu24", VmFailure::Start), tries);
     assert!(setup.vms().is_empty() && setup.github.names().is_empty());
     setup.hypervisor.fail_creates(None);
     setup.minutes(6).await;

@@ -14,6 +14,7 @@ use crate::github::{self, Client};
 use crate::hypervisor::libvirt::LibvirtHypervisor;
 use crate::hypervisor::{Hypervisor, VmSpec};
 use crate::images::{Catalog, ImageId};
+use crate::metrics::Counters;
 use crate::vms::{VmRecord, VmStore};
 
 /// How many console logs of failed VMs to keep.
@@ -26,6 +27,7 @@ pub struct Executor {
     pub vms: VmStore,
     pub catalog: Catalog,
     pub failed_vms: PathBuf,
+    pub counters: Counters,
 }
 
 pub struct NewVm<'a> {
@@ -46,7 +48,21 @@ impl Executor {
             vms: VmStore::new(&config.data_dir),
             catalog: Catalog::new(&config.data_dir),
             failed_vms: config.data_dir.join("failed-vms"),
+            counters: Counters::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub fn for_tests(github: &str, hypervisor: Arc<dyn Hypervisor>, dir: &std::path::Path) -> Self {
+        Self {
+            client: Arc::new(Client::for_tests(github)),
+            scope: RunnerScope::Org("my-org".into()),
+            hypervisor,
+            vms: VmStore::new(dir),
+            catalog: Catalog::new(dir),
+            failed_vms: dir.join("failed-vms"),
+            counters: Counters::default(),
+        }
     }
 
     /// Creates the runner on GitHub, then the VM for it. If the VM fails, both
@@ -178,14 +194,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hypervisor = Arc::new(FakeHypervisor::default());
         Setup {
-            executor: Executor {
-                client: Arc::new(Client::for_tests(&server.uri())),
-                scope: RunnerScope::Org("my-org".into()),
-                hypervisor: hypervisor.clone(),
-                vms: VmStore::new(dir.path()),
-                catalog: Catalog::new(dir.path()),
-                failed_vms: dir.path().join("failed-vms"),
-            },
+            executor: Executor::for_tests(&server.uri(), hypervisor.clone(), dir.path()),
             hypervisor,
             config: Config::parse(include_str!("../../packaging/config.example.toml")).unwrap(),
             _dir: dir,

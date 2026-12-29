@@ -1,14 +1,12 @@
 //! kvm-runners: ephemeral GitHub Actions runners in KVM virtual machines.
 
-// Each phase of the plan adds modules before the code that uses all of them.
-// Remove this once the daemon is complete.
-#![allow(dead_code)]
-
 mod arch;
+mod audit;
 mod builder;
 mod config;
 mod control;
 mod debug;
+mod disk;
 mod files;
 mod firewall;
 mod github;
@@ -198,7 +196,8 @@ enum DebugCommand {
     Spawn(SpawnArgs),
     /// Destroy a VM, and delete its folder and its runner on GitHub
     Destroy { name: String },
-    /// Compare VM folders, libvirt domains and GitHub runners
+    /// Compare the VM folders, libvirt's VMs and the runners on GitHub, and list
+    /// what has been left behind. Takes up to 2 minutes
     Audit,
 }
 
@@ -318,7 +317,11 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
             debug::delete_runner(&Config::load(cli.config_path())?, *id).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Debug(DebugCommand::Audit) => not_built_yet("debug audit", 7),
+        Command::Debug(DebugCommand::Audit) => {
+            let config = Config::load(cli.config_path())?;
+            let executor = Executor::new(&config, HostArch::detect()?)?;
+            audit::run(&config.host_id, &executor).await
+        }
         Command::Debug(DebugCommand::Spawn(args)) => {
             let config = load_valid_config(cli.config_path())?;
             let executor = Executor::new(&config, HostArch::detect()?)?;
@@ -338,10 +341,6 @@ fn print_lines(lines: &[String]) {
     for line in lines {
         println!("{line}");
     }
-}
-
-fn not_built_yet(command: &str, phase: u8) -> Result<ExitCode> {
-    bail!("`{command}` is not implemented yet. It comes in phase {phase} of the plan")
 }
 
 /// The client for the running service.

@@ -23,8 +23,11 @@ use super::{
 use crate::arch::{HostArch, ImageLine};
 use crate::builder;
 use crate::config::{Config, PoolConfig};
+use crate::disk::Space;
 use crate::guard;
 use crate::images::{self, Catalog, ImageId, ImageMeta};
+use crate::metrics;
+use crate::pool::execute::Executor;
 use crate::pool::plan::{LocalVm, RunnerState};
 use crate::pool::rollout::{Progress, approve_command};
 use crate::pool::{View, Wake};
@@ -40,7 +43,7 @@ pub struct Api {
     pub config: Arc<Config>,
     pub arch: HostArch,
     pub state: Arc<StateStore>,
-    pub catalog: Catalog,
+    pub executor: Arc<Executor>,
     pub view: watch::Receiver<View>,
     pub guard: watch::Receiver<guard::Checked>,
     pub wake: mpsc::Sender<Wake>,
@@ -69,14 +72,14 @@ pub fn bind(socket: &Path) -> Result<UnixListener> {
     bind().with_context(|| format!("can't listen on {}", socket.display()))
 }
 
-pub async fn serve(listener: UnixListener, api: Api, cancel: CancellationToken) -> Result<()> {
+pub async fn serve(listener: UnixListener, api: Arc<Api>, cancel: CancellationToken) -> Result<()> {
     axum::serve(listener, router(api))
         .with_graceful_shutdown(cancel.cancelled_owned())
         .await
         .context("the control API failed")
 }
 
-fn router(api: Api) -> Router {
+fn router(api: Arc<Api>) -> Router {
     Router::new()
         .route("/v1/status", get(status))
         .route("/v1/images", get(images))
@@ -85,7 +88,7 @@ fn router(api: Api) -> Router {
         .route("/v1/pools/{name}/drain", post(drain))
         .route("/v1/pools/{name}/resume", post(resume))
         .route("/v1/pools/{name}/activate", post(activate))
-        .with_state(Arc::new(api))
+        .with_state(api)
 }
 
 impl Api {
@@ -146,13 +149,47 @@ impl Api {
         }
     }
 
+    fn catalog(&self) -> &Catalog {
+        &self.executor.catalog
+    }
+
     /// Every image on this host.
     fn images(&self) -> Result<Vec<(ImageId, ImageMeta)>> {
         let mut images = Vec::new();
         for line in self.arch.lines() {
-            images.extend(self.catalog.list(line)?);
+            images.extend(self.catalog().list(line)?);
         }
         Ok(images)
+    }
+
+    /// The same for the client.
+    fn image_list(&self) -> Result<Vec<Image>> {
+        let state = self.state.get();
+        let describe = |(id, meta): (ImageId, ImageMeta)| {
+            let uses_it = |pool: &&PoolConfig| {
+                let state = state.pools.get(&pool.name);
+                state.is_some_and(|state| state.active == Some(id))
+            };
+            let pools = self.config.pools.iter().filter(uses_it);
+            Image {
+                image: id.to_string(),
+                status: meta.status,
+                pools: pools.map(|pool| pool.name.clone()).collect(),
+                built_at: meta.built_at,
+                build_seconds: meta.build_seconds,
+                runner_version: meta.runner_version,
+                disk_bytes: meta.disk_bytes,
+            }
+        };
+        Ok(self.images()?.into_iter().map(describe).collect())
+    }
+
+    /// The page for Prometheus.
+    pub fn metrics(&self) -> String {
+        // The rest is worth showing without them.
+        let images = self.image_list().unwrap_or_default();
+        let disk = Space::of(&self.config.data_dir).ok();
+        metrics::render(&self.status(), &images, &self.executor.counters, disk)
     }
 
     fn updates(&self) -> Updates {
@@ -266,24 +303,7 @@ async fn status(State(api): State<Arc<Api>>) -> Json<Status> {
 }
 
 async fn images(State(api): State<Arc<Api>>) -> Answer<Vec<Image>> {
-    let images = api.images().map_err(internal)?;
-    let state = api.state.get();
-    let describe = |(id, meta): (ImageId, ImageMeta)| {
-        let uses_it = |pool: &&PoolConfig| {
-            let state = state.pools.get(&pool.name);
-            state.is_some_and(|state| state.active == Some(id))
-        };
-        let pools = api.config.pools.iter().filter(uses_it);
-        Image {
-            image: id.to_string(),
-            status: meta.status,
-            pools: pools.map(|pool| pool.name.clone()).collect(),
-            built_at: meta.built_at,
-            runner_version: meta.runner_version,
-            disk_bytes: meta.disk_bytes,
-        }
-    };
-    Ok(Json(images.into_iter().map(describe).collect()))
+    api.image_list().map(Json).map_err(internal)
 }
 
 async fn update_check(State(api): State<Arc<Api>>) -> Answer<Vec<String>> {
@@ -352,11 +372,11 @@ async fn activate(
         .map_err(|e| internal(anyhow::Error::from(e)))?;
     let image = ImageId::from_folder(line, &version);
     let exists = match &image {
-        Some(id) => api.catalog.get(id).map_err(internal)?.is_some(),
+        Some(id) => api.catalog().get(id).map_err(internal)?.is_some(),
         None => false,
     };
     let Some(image) = image.filter(|_| exists) else {
-        let images = api.catalog.list(line).map_err(internal)?;
+        let images = api.catalog().list(line).map_err(internal)?;
         let folders: Vec<_> = images.iter().map(|(id, _)| id.folder()).collect();
         return Err(problem(
             StatusCode::NOT_FOUND,
@@ -371,7 +391,7 @@ async fn activate(
     };
     let activate = |state: &mut crate::state::State| {
         // Old images are deleted while the state is locked, as it is here.
-        if api.catalog.get(&image)?.is_none() {
+        if api.catalog().get(&image)?.is_none() {
             anyhow::bail!("image {image} was deleted just now");
         }
         state.pools.entry(name.clone()).or_default().activate(image);
@@ -379,7 +399,7 @@ async fn activate(
     };
     api.state
         .update(activate)
-        .and_then(|()| api.catalog.mark(&image, images::Status::Active))
+        .and_then(|()| api.catalog().mark(&image, images::Status::Active))
         .map_err(internal)?;
     info!(pool = name, %image, "activated an image");
     api.wake(Wake::ResetPool(name)).await;
@@ -392,6 +412,7 @@ mod tests {
 
     use super::*;
     use crate::control::client::Client;
+    use crate::hypervisor::fake::FakeHypervisor;
     use crate::images::ImageMeta;
     use crate::pool::plan::{Observed, PoolStatus};
     use crate::vms::VmRecord;
@@ -404,6 +425,7 @@ mod tests {
         progress: watch::Sender<Progress>,
         requests: mpsc::Receiver<Request>,
         _guard: watch::Sender<guard::Checked>,
+        metrics_url: String,
         dir: tempfile::TempDir,
     }
 
@@ -419,22 +441,31 @@ mod tests {
         let (wake_sender, wake) = mpsc::channel(4);
         let (progress, progress_seen) = watch::channel(Progress::default());
         let (request_sender, requests) = mpsc::channel(1);
-        let api = Api {
+        let hypervisor = Arc::new(FakeHypervisor::default());
+        let api = Arc::new(Api {
             config: Arc::new(config),
             arch: HostArch::X64,
             state: state.clone(),
-            catalog: Catalog::new(dir.path()),
+            executor: Arc::new(Executor::for_tests(
+                "http://[::1]:1",
+                hypervisor,
+                dir.path(),
+            )),
             view: view_seen,
             guard: guard_seen,
             wake: wake_sender,
             progress: progress_seen,
             requests: request_sender,
-        };
+        });
+        let metrics = metrics::bind("127.0.0.1:0").await.unwrap().unwrap();
+        let metrics_url = format!("http://{}/metrics", metrics.local_addr().unwrap());
+        let cancel = CancellationToken::new();
+        tokio::spawn(metrics::serve(Some(metrics), api.clone(), cancel.clone()));
         let socket = dir.path().join("control.sock");
         // Like the one that a killed service leaves behind.
         drop(bind(&socket).unwrap());
         let listener = bind(&socket).unwrap();
-        tokio::spawn(serve(listener, api, CancellationToken::new()));
+        tokio::spawn(serve(listener, api, cancel));
         Setup {
             client: Client::new(&socket).unwrap(),
             state,
@@ -443,6 +474,7 @@ mod tests {
             progress,
             requests,
             _guard: guard,
+            metrics_url,
             dir,
         }
     }
@@ -453,6 +485,27 @@ mod tests {
         let socket = setup.dir.path().join("control.sock");
         let mode = socket.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o660);
+    }
+
+    #[tokio::test]
+    async fn prometheus_gets_its_page() {
+        let setup = setup().await;
+        add_image(&setup);
+        let answer = reqwest::get(&setup.metrics_url).await.unwrap();
+        let kind = answer.headers()["content-type"].to_str().unwrap();
+        assert!(kind.starts_with("text/plain; version=0.0.4"), "{kind}");
+        let page = answer.text().await.unwrap();
+        for line in [
+            "kvmr_pool_vms{pool=\"ubuntu24\",state=\"idle\"} 0\n",
+            "kvmr_build_duration_seconds{image=\"ubuntu24/20261129.29\"} 1\n",
+        ] {
+            assert!(page.contains(line), "{page}");
+        }
+        assert!(metrics::bind("").await.unwrap().is_none());
+        let taken = setup.metrics_url.trim_start_matches("http://");
+        let taken = taken.trim_end_matches("/metrics");
+        let err = metrics::bind(taken).await.unwrap_err().to_string();
+        assert!(err.contains("metrics.listen"), "{err}");
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::builder::{self, BuildImage};
 use crate::config::CanaryWorkflow;
+use crate::metrics::BuildFailure;
 use crate::pool::rollout::{Progress, Rollout};
 use crate::scheduler::{BuildRequest, Request, Scheduler};
 
@@ -303,6 +304,9 @@ async fn a_failed_build_is_tried_again_later_or_on_demand() {
     assert_eq!(updates.builds(), 1);
     let event = updates.setup.events.try_recv().unwrap();
     assert_eq!(event.event, "build_failed");
+    let counters = &updates.setup.executor.counters;
+    assert_eq!(counters.build_failures(BuildFailure::Build), 1);
+    assert_eq!(counters.build_failures(BuildFailure::Canary), 0);
     assert!(event.message.contains("no space left"), "{}", event.message);
     assert!(updates.setup.sent().is_empty());
 

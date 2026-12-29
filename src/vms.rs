@@ -26,6 +26,15 @@ pub fn canary_prefix(host_id: &str) -> String {
     format!("canary-{host_id}-")
 }
 
+/// The VMs of `kvm-runners debug spawn`.
+pub fn debug_prefix(host_id: &str) -> String {
+    format!("debug-{host_id}-")
+}
+
+pub fn new_debug_name(host_id: &str) -> String {
+    format!("{}{:08x}", debug_prefix(host_id), rand::random::<u32>())
+}
+
 pub fn new_canary_name(host_id: &str) -> String {
     format!("{}{:08x}", canary_prefix(host_id), rand::random::<u32>())
 }
@@ -49,9 +58,11 @@ pub struct VmRecord {
 pub struct VmFolder(PathBuf);
 
 impl VmFolder {
+    #[cfg(test)]
     pub fn new(path: PathBuf) -> Self {
         Self(path)
     }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -158,7 +169,8 @@ impl VmStore {
         Ok(())
     }
 
-    fn names(&self) -> Result<Vec<String>> {
+    /// The names of all folders, also of those without a `vm.json`.
+    pub fn names(&self) -> Result<Vec<String>> {
         let read = || match fs::read_dir(&self.root) {
             Ok(entries) => entries
                 .map(|entry| Ok(entry?.file_name()))
