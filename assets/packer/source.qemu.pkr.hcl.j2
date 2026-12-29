@@ -28,7 +28,7 @@ source "qemu" "image" {
   disk_image         = true
   iso_url            = var.kvm_base_image_url
   iso_checksum       = var.kvm_base_image_checksum
-  disk_size          = "${local.os_disk_size_gb}G"
+  disk_size          = "${var.os_disk_size_gb}G"
   format             = "qcow2"
   # The disk is sda, as on Azure: one of upstream's tests needs an sd* or nvme*
   # disk. The VMs of the pools use virtio-blk, which the image supports too.

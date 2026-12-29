@@ -40,6 +40,7 @@ const GUEST_FILES: [(&str, &str); 4] = [
 pub(super) struct PackerVars<'a> {
     pub image_os: &'a str,
     pub image_version: &'a str,
+    pub os_disk_size_gb: u64,
     pub kvm_base_image_url: &'a str,
     pub kvm_base_image_checksum: &'a str,
     pub kvm_cpus: u32,
@@ -166,6 +167,7 @@ mod tests {
         let vars = PackerVars {
             image_os: "ubuntu24",
             image_version: "20261129.29",
+            os_disk_size_gb: 85,
             kvm_base_image_url: "",
             kvm_base_image_checksum: "",
             kvm_cpus: 4,

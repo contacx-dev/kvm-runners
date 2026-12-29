@@ -18,9 +18,10 @@ use serde::Deserialize;
 
 use crate::arch::{HostArch, ImageLine};
 
-/// Upstream's images are built with a 75 GB disk, and an overlay can't be
-/// smaller than its backing file.
-const MIN_DISK_GB: u64 = 75;
+/// The size of the disk that images are built on. A VM's disk can't be smaller,
+/// because it's an overlay on top of the image. Upstream uses 75 GB, but one of
+/// its tests needs 17 GB to be free, and its x64 images have outgrown that.
+pub const IMAGE_DISK_GB: u64 = 85;
 
 /// Labels with this prefix belong to the canary VM (D14).
 pub const CANARY_LABEL_PREFIX: &str = "kvmr-canary-";
@@ -713,9 +714,9 @@ impl Config {
             if let Err(e) = check_image(&pool.image, arch) {
                 report.error(format!("pool {name:?}: {e}"));
             }
-            if pool.disk_gb < MIN_DISK_GB {
+            if pool.disk_gb < IMAGE_DISK_GB {
                 report.error(format!(
-                    "pool {name:?}: disk_gb is {}. It must be at least {MIN_DISK_GB}, the size of \
+                    "pool {name:?}: disk_gb is {}. It must be at least {IMAGE_DISK_GB}, the size of \
                      the base image",
                     pool.disk_gb
                 ));

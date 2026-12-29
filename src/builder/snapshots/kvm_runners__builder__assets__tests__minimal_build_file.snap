@@ -11,9 +11,8 @@ variable "image_os" {
 variable "image_version" {
   type = string
 }
-
-locals {
-  os_disk_size_gb = 75
+variable "os_disk_size_gb" {
+  type = number
 }
 
 build {

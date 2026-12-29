@@ -445,10 +445,10 @@ fn image_line_matches_the_architecture() {
 #[test]
 fn pool_sizes() {
     assert_error(
-        |c| c.pools[0].disk_gb = 74,
-        &["disk_gb is 74", "at least 75"],
+        |c| c.pools[0].disk_gb = 84,
+        &["disk_gb is 84", "at least 85"],
     );
-    assert_clean(|c| c.pools[0].disk_gb = 75);
+    assert_clean(|c| c.pools[0].disk_gb = 85);
     assert_error(|c| c.pools[0].vcpus = 0, &["vcpus"]);
     assert_error(|c| c.pools[0].memory_mb = 0, &["memory_mb"]);
 }

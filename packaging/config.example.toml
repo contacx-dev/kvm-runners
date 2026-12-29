@@ -34,7 +34,7 @@ include_prereleases = false
 cpus                 = 8
 memory_mb            = 16384
 timeout              = "6h"
-min_free_disk_gb     = 100              # checked before each build. An image can take up to 75 GiB
+min_free_disk_gb     = 100              # checked before each build. An image can take up to 85 GiB
 keep_images          = 2                # the active image and one to roll back to
 max_attempts_per_tag = 3
 retry_after          = "24h"
@@ -69,7 +69,7 @@ labels          = ["kvm"]               # the only labels the runners get: `runs
                                         #   workflow changes. On arm64, use one such as "kvm-arm64"
 vcpus           = 4
 memory_mb       = 16384
-disk_gb         = 100                   # at least 75
+disk_gb         = 100                   # at least 85
 swap_gb         = 4
 
 [vm]

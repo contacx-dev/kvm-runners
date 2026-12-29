@@ -52,6 +52,7 @@ Each change is a function in `src/builder/patch.rs` or a step in `assets/guest/f
 - **`skip_deprovision_without_agent`** runs `waagent` only if it's installed. The arm64 files call it without a check, and a KVM guest doesn't have it. The x64 files already check.
 - **`append_provisioners`** adds the runner agent and its unit as the last step.
 - **The build VM's disk is `sda`** (`disk_interface = "virtio-scsi"`), because `System.Tests.ps1` fails if there's no `sd*` or `nvme*` disk. The VMs of the pools use virtio-blk, so their disk is `vda`.
+- **The build VM's disk has 85 GB** instead of 75, through upstream's own variable `os_disk_size_gb`. `System.Tests.ps1` needs 17 GB to be free, but `ubuntu24/20261129.29` left only 16: the tools have grown since that release. A larger disk takes no more space on the host. It's also the least that a pool's `disk_gb` can be.
 - **The home folder** is filled from `/etc/skel` at the end of the build. Upstream installs cargo, rustup, nvm, the .NET tools and others there, because on Azure the user is created after the build. Upstream's own tests don't notice if they are missing from the home folder, because they look in `/etc/skel`.
 - **`/etc/environment`** gets `/home/runner` in place of `$HOME`, and `XDG_RUNTIME_DIR`. The user's systemd starts at boot. Upstream has scripts for the first and the last in `/opt/post-generation`, but they pick the last user in `/etc/passwd`, which isn't always `runner`.
 

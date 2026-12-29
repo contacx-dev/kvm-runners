@@ -18,7 +18,7 @@ use nix::sys::statvfs::statvfs;
 use tokio_util::sync::CancellationToken;
 
 use crate::arch::{HostArch, ImageLine};
-use crate::config::{Config, Profile};
+use crate::config::{Config, IMAGE_DISK_GB, Profile};
 use crate::files;
 use crate::github::{Client, runner_asset};
 use crate::images::{Catalog, ImageId, ImageMeta, Status};
@@ -193,6 +193,7 @@ impl Builder<'_> {
         let vars = PackerVars {
             image_os: line.as_str(),
             image_version: &id.version.number(),
+            os_disk_size_gb: IMAGE_DISK_GB,
             kvm_base_image_url: &base_image_url,
             kvm_base_image_checksum: &format!("sha256:{base_image_sha256}"),
             kvm_cpus: self.config.build.cpus,
