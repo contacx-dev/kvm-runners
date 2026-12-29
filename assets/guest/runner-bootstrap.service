@@ -9,6 +9,9 @@ FailureAction=poweroff
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/runner-bootstrap.sh
+# If a job uses up the memory, the kernel kills one of its processes. By default,
+# systemd would then stop the runner too.
+OOMPolicy=continue
 
 # Not multi-user.target: cloud-final.service starts after that, so waiting for
 # both would be an ordering cycle.
