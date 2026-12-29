@@ -23,12 +23,21 @@ struct Traces {
     record: bool,
     domain: bool,
     runner: Option<u64>,
+    /// GitHub counts a job on the runner as running.
+    busy: bool,
 }
 
 impl Traces {
+    /// The VM ended in the middle of a job. GitHub takes some minutes to give up
+    /// on that, and doesn't let anyone delete the runner before.
+    fn waits_for_github(&self) -> bool {
+        self.folder && self.record && !self.domain && self.busy
+    }
+
     /// What's wrong, if anything is.
     fn problem(&self) -> Option<String> {
-        if self.folder && self.record && self.domain && self.runner.is_some() {
+        let complete = self.folder && self.record && self.domain && self.runner.is_some();
+        if complete || self.waits_for_github() {
             return None;
         }
         let runner = self.runner.map(|id| format!("runner {id} on GitHub"));
@@ -75,7 +84,9 @@ async fn look(host_id: &str, executor: &Executor) -> Result<Found> {
             .iter()
             .any(|prefix| runner.name.starts_with(prefix))
         {
-            found.entry(runner.name).or_default().runner = Some(runner.id);
+            let traces = found.entry(runner.name).or_default();
+            traces.runner = Some(runner.id);
+            traces.busy = runner.busy;
         }
     }
     Ok(found)
@@ -110,8 +121,12 @@ async fn audit(
 
 pub async fn run(host_id: &str, executor: &Executor) -> Result<ExitCode> {
     let (found, wrong) = audit(host_id, executor, PAUSE).await?;
+    for (name, _) in found.iter().filter(|(_, traces)| traces.waits_for_github()) {
+        println!("{name}: ended during a job. It's cleaned up once GitHub gives up on the job");
+    }
     if wrong.is_empty() {
-        println!("nothing is left behind. VMs right now: {}", found.len());
+        let vms = found.values().filter(|traces| traces.domain).count();
+        println!("nothing is left behind. VMs right now: {vms}");
         return Ok(ExitCode::SUCCESS);
     }
     for name in &wrong {
@@ -202,6 +217,22 @@ mod tests {
         for (problem, expected) in problems.iter().zip(expected) {
             assert!(problem.starts_with(expected), "{problems:#?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_vm_that_waits_for_github_is_no_problem() {
+        let setup = Setup::new().await;
+        setup.github.start_job("kvmr-a-pool-1");
+        setup.hypervisor.power_off("kvmr-a-pool-1");
+        let (found, wrong) = audit("a", &setup.executor, PAUSE).await.unwrap();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert!(found["kvmr-a-pool-1"].waits_for_github());
+        assert!(!found["canary-a-2"].waits_for_github());
+
+        // Without its folder, the service doesn't know about it any more.
+        let folder = setup.executor.vms.folder("kvmr-a-pool-1");
+        std::fs::remove_dir_all(folder.path()).unwrap();
+        assert_eq!(setup.problems().await.len(), 1);
     }
 
     #[tokio::test]
