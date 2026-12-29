@@ -150,6 +150,23 @@ mod tests {
 
     use super::*;
 
+    /// Writes a shell script that takes the place of Packer.
+    fn fake_packer(dir: &Path, script: &str) -> String {
+        // Not "packer", which is the folder for Packer's files.
+        let bin = dir.join("fake-packer");
+        let source = dir.join("script");
+        std::fs::write(&source, format!("#!/bin/bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&source, PermissionsExt::from_mode(0o755)).unwrap();
+        // If this process wrote the file itself, a child that another test
+        // starts at the same time could still have it open for writing. Then
+        // running it fails with "Text file busy".
+        let status = std::process::Command::new("cp")
+            .args([&source, &bin])
+            .status();
+        assert!(status.unwrap().success());
+        bin.to_str().unwrap().to_owned()
+    }
+
     /// Runs a shell script in place of Packer.
     async fn run_script(
         dir: &Path,
@@ -157,12 +174,8 @@ mod tests {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        // Not "packer", which is the folder for Packer's files.
-        let bin = dir.join("fake-packer");
-        std::fs::write(&bin, format!("#!/bin/bash\n{script}\n")).unwrap();
-        std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
         Packer {
-            bin: bin.to_str().unwrap(),
+            bin: &fake_packer(dir, script),
             templates: dir,
             data_dir: dir,
             log: &dir.join("build.log"),
@@ -211,14 +224,20 @@ mod tests {
 
     /// Starts a child like Packer starts QEMU, and reports whether it still runs
     /// after `run` has returned.
-    async fn child_survives(timeout: Duration, cancel_after: Duration) -> (String, bool) {
+    async fn child_survives(timeout: Duration, cancel_it: bool) -> (String, bool) {
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
         let canceller = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(cancel_after).await;
-            canceller.cancel();
-        });
+        let child = dir.path().join("child");
+        if cancel_it {
+            tokio::spawn(async move {
+                // Once the child runs, and its process ID is written.
+                while !std::fs::read_to_string(&child).is_ok_and(|pid| pid.ends_with('\n')) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                canceller.cancel();
+            });
+        }
         let err = run_script(
             dir.path(),
             // The child ignores the polite signal, as a hung QEMU would.
@@ -229,7 +248,8 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        let child = std::fs::read_to_string(dir.path().join("child")).unwrap();
+        let child = std::fs::read_to_string(dir.path().join("child"))
+            .unwrap_or_else(|e| panic!("the script didn't start its child ({e}): {err}"));
         tokio::time::sleep(Duration::from_millis(200)).await;
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.trim()));
         // A zombie that nobody has reaped yet is dead too.
@@ -238,14 +258,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_stops_the_whole_group() {
-        let (err, survives) = child_survives(Duration::from_secs(1), LONG).await;
+        let (err, survives) = child_survives(Duration::from_secs(2), false).await;
         assert!(err.contains("ran past build.timeout"), "{err}");
         assert!(!survives);
     }
 
     #[tokio::test]
     async fn cancelling_stops_the_whole_group() {
-        let (err, survives) = child_survives(LONG, Duration::from_secs(1)).await;
+        let (err, survives) = child_survives(LONG, true).await;
         assert!(err.contains("was cancelled"), "{err}");
         assert!(!survives);
     }
@@ -253,14 +273,8 @@ mod tests {
     #[tokio::test]
     async fn version_is_parsed() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("fake-packer");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\necho Packer v1.16.3; echo A new version is out\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
-        let version = Packer::version(bin.to_str().unwrap(), dir.path()).await;
+        let bin = fake_packer(dir.path(), "echo Packer v1.16.3; echo A new version is out");
+        let version = Packer::version(&bin, dir.path()).await;
         assert_eq!(version.unwrap(), "1.16.3");
         assert!(Packer::version("no-such-packer", dir.path()).await.is_err());
         assert!(Packer::version("false", dir.path()).await.is_err());
