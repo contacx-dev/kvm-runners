@@ -76,6 +76,10 @@ impl Hypervisor for LibvirtHypervisor {
             .await
     }
 
+    async fn disks_in_use(&self) -> Result<HashSet<PathBuf>> {
+        self.blocking(Inner::disks_in_use).await
+    }
+
     async fn create_vm(&self, spec: VmSpec) -> Result<()> {
         self.blocking(move |inner| {
             inner
@@ -164,6 +168,20 @@ impl Inner {
         }
         domains.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(domains)
+    }
+
+    /// `qemu-img info` can't tell: the disk of a running VM belongs to QEMU's
+    /// user, and nobody else can read it.
+    fn disks_in_use(&self) -> Result<HashSet<PathBuf>> {
+        let conn = self.connect()?;
+        let mut files = HashSet::new();
+        for domain in conn.list_all_domains(0)? {
+            // It may have ended since it was listed.
+            if let Some(xml) = found(domain.get_xml_desc(0), ErrorNumber::NoDomain)? {
+                files.extend(xml::disk_files(&xml)?);
+            }
+        }
+        Ok(files)
     }
 
     fn create_vm(&self, spec: &VmSpec) -> Result<()> {

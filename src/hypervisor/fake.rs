@@ -1,7 +1,7 @@
 //! A `Hypervisor` in memory, for tests of the code that uses one.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Result, bail};
@@ -25,6 +25,7 @@ struct State {
 
 struct Domain {
     state: DomainState,
+    base_disk: Option<PathBuf>,
     console_attached: bool,
 }
 
@@ -50,10 +51,19 @@ impl FakeHypervisor {
 
     /// Adds a domain that `create_vm` didn't start.
     pub fn add_domain(&self, name: &str) {
+        self.insert(name, None);
+    }
+
+    pub fn add_domain_on(&self, name: &str, base_disk: PathBuf) {
+        self.insert(name, Some(base_disk));
+    }
+
+    fn insert(&self, name: &str, base_disk: Option<PathBuf>) {
         self.state.lock().unwrap().domains.insert(
             name.to_owned(),
             Domain {
                 state: DomainState::Running,
+                base_disk,
                 console_attached: false,
             },
         );
@@ -84,11 +94,17 @@ impl Hypervisor for FakeHypervisor {
             .collect())
     }
 
+    async fn disks_in_use(&self) -> Result<HashSet<PathBuf>> {
+        let state = self.state.lock().unwrap();
+        let disks = state.domains.values();
+        Ok(disks.filter_map(|vm| vm.base_disk.clone()).collect())
+    }
+
     async fn create_vm(&self, spec: VmSpec) -> Result<()> {
         if let Some(error) = &self.state.lock().unwrap().create_error {
             bail!("{error}");
         }
-        self.add_domain(&spec.name);
+        self.insert(&spec.name, Some(spec.base_disk));
         let console = spec.folder.console();
         self.attach_console(&spec.name, &console).await?;
         let broken = {

@@ -1,10 +1,9 @@
 //! Keeps the statuses of the images right, and deletes old ones (PLAN §7.4).
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::Utc;
 use tracing::{info, warn};
 
@@ -12,7 +11,6 @@ use super::execute::Executor;
 use super::rollout::Rollout;
 use crate::arch::ImageLine;
 use crate::config::Config;
-use crate::files;
 use crate::images::{ImageId, ImageMeta, Status};
 use crate::state::{State, StateStore};
 use crate::upstream::ImageVersion;
@@ -22,14 +20,20 @@ impl Rollout {
         let config = self.config.clone();
         let executor = self.executor.clone();
         let state = self.state.clone();
-        tokio::task::spawn_blocking(move || tidy(&config, &executor, &state)).await?
+        let disks = executor.hypervisor.disks_in_use().await?;
+        tokio::task::spawn_blocking(move || tidy(&config, &executor, &state, &disks)).await?
     }
 }
 
-fn tidy(config: &Config, executor: &Executor, state: &StateStore) -> Result<()> {
+fn tidy(
+    config: &Config,
+    executor: &Executor,
+    state: &StateStore,
+    disks_in_use: &HashSet<PathBuf>,
+) -> Result<()> {
     for line in ImageLine::ALL {
         update_statuses(config, executor, state, line)?;
-        delete_old_images(config, executor, state, line)?;
+        delete_old_images(config, executor, state, disks_in_use, line)?;
         executor.catalog.clean_up(line)?;
     }
     Ok(())
@@ -104,6 +108,7 @@ fn delete_old_images(
     config: &Config,
     executor: &Executor,
     state: &StateStore,
+    disks_in_use: &HashSet<PathBuf>,
     line: ImageLine,
 ) -> Result<()> {
     let images = executor.catalog.list(line)?;
@@ -114,15 +119,14 @@ fn delete_old_images(
         return Ok(());
     }
     let with_vms = images_with_vms(executor)?;
-    // `vm.json` says it already. But without its image, a disk is lost.
-    let backing_files = backing_files(executor.vms.root())?;
     // Nobody can activate an image while the state is locked.
     state.update(|state| {
         let in_use = InUse::new(config, state);
         let candidates = deletable(&images, |image| {
             in_use.contains(image)
                 || with_vms.contains(image)
-                || backing_files.contains(&executor.catalog.disk(image))
+                // `vm.json` says it already. But a VM can't live without it.
+                || disks_in_use.contains(&executor.catalog.disk(image))
         });
         for image in candidates.into_iter().take(too_many) {
             if let Err(e) = executor.catalog.remove(&image) {
@@ -145,38 +149,6 @@ fn delete_old_images(
 fn images_with_vms(executor: &Executor) -> Result<HashSet<ImageId>> {
     let records = executor.vms.list()?;
     Ok(records.into_iter().map(|record| record.image).collect())
-}
-
-/// The images that the disks in the VM folders are based on.
-fn backing_files(vms: &Path) -> Result<HashSet<PathBuf>> {
-    let mut files = HashSet::new();
-    let folders = match std::fs::read_dir(vms) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
-        folders => folders.with_context(|| format!("can't read {}", vms.display()))?,
-    };
-    for folder in folders {
-        let overlay = folder?.path().join("overlay.qcow2");
-        if !overlay.exists() {
-            continue;
-        }
-        let output = files::run(
-            Command::new("qemu-img")
-                // -U, because a running VM holds a lock on it.
-                .args(["info", "-U", "--output=json"])
-                .arg(&overlay),
-        );
-        let output = match output {
-            Ok(output) => output,
-            // The VM is gone by now.
-            Err(_) if !overlay.exists() => continue,
-            Err(e) => return Err(e),
-        };
-        let info: serde_json::Value = serde_json::from_str(&output)?;
-        if let Some(file) = info["full-backing-filename"].as_str() {
-            files.insert(PathBuf::from(file));
-        }
-    }
-    Ok(files)
 }
 
 #[cfg(test)]
@@ -222,38 +194,5 @@ mod tests {
         let in_use = |id: &ImageId| *id == image("20261115.1");
         let expected = ["20261122.1", "20261101.1", "20261108.1"].map(image);
         assert_eq!(deletable(&images, in_use), expected);
-    }
-
-    #[test]
-    fn the_disks_of_vms_name_their_images() {
-        let dir = tempfile::tempdir().unwrap();
-        let vms = dir.path().join("vms");
-        assert!(backing_files(&vms).unwrap().is_empty());
-        let base = dir.path().join("disk.qcow2");
-        let create = |args: &[&str], file: &Path| {
-            let mut command = Command::new("qemu-img");
-            files::run(
-                command
-                    .args(["create", "-q", "-f", "qcow2"])
-                    .args(args)
-                    .arg(file),
-            )
-        };
-        std::fs::create_dir_all(vms.join("a")).unwrap();
-        std::fs::create_dir_all(vms.join("without-a-disk")).unwrap();
-        files::run(
-            Command::new("qemu-img")
-                .args(["create", "-q", "-f", "qcow2"])
-                .arg(&base)
-                .arg("1M"),
-        )
-        .unwrap();
-        let backing = base.to_str().unwrap();
-        create(
-            &["-F", "qcow2", "-b", backing],
-            &vms.join("a/overlay.qcow2"),
-        )
-        .unwrap();
-        assert_eq!(backing_files(&vms).unwrap(), HashSet::from([base]));
     }
 }

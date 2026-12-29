@@ -89,10 +89,6 @@ impl VmStore {
         }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     pub fn folder(&self, name: &str) -> VmFolder {
         VmFolder(self.root.join(name))
     }

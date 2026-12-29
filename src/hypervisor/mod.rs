@@ -7,6 +7,7 @@ mod network;
 mod seed;
 mod xml;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -24,6 +25,10 @@ pub trait Hypervisor: Send + Sync {
 
     /// The domains whose names start with `prefix`.
     async fn list_domains(&self, prefix: &str) -> Result<Vec<DomainInfo>>;
+
+    /// All files under the disks of all domains, whatever their names are. That
+    /// includes the base disks.
+    async fn disks_in_use(&self) -> Result<HashSet<PathBuf>>;
 
     /// Creates the disks in the VM's folder and starts the domain. If this
     /// fails, no domain is left, but the folder may hold files.

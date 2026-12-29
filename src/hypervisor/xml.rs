@@ -1,5 +1,7 @@
 //! Renders the domain XML.
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use minijinja::context;
 use minijinja::value::Serde;
@@ -32,6 +34,21 @@ pub fn domain(spec: &VmSpec, arch: HostArch, network: &str) -> Result<String> {
             network,
         },
     )
+}
+
+/// The files of all disks in the XML of a running domain, and the files that
+/// those are based on.
+pub fn disk_files(domain: &str) -> Result<Vec<PathBuf>> {
+    let document = roxmltree::Document::parse(domain)?;
+    let disks = document
+        .descendants()
+        .filter(|node| node.has_tag_name("disk"));
+    Ok(disks
+        .flat_map(|disk| disk.descendants())
+        .filter(|node| node.has_tag_name("source"))
+        .filter_map(|source| source.attribute("file"))
+        .map(PathBuf::from)
+        .collect())
 }
 
 #[cfg(test)]
@@ -72,6 +89,35 @@ mod tests {
                 .find_map(|node| node.attribute("network")),
             Some("n&n")
         );
+    }
+
+    #[test]
+    fn the_files_of_the_disks() {
+        // From `virsh dumpxml` of a running VM.
+        let xml = "<domain type='kvm' id='7'><devices>
+            <disk type='file' device='disk'>
+              <driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>
+              <source file='/data/vms/a/overlay.qcow2' index='2'/>
+              <backingStore type='file' index='3'>
+                <format type='qcow2'/>
+                <source file='/data/images/ubuntu24/20261129.29/disk.qcow2'/>
+                <backingStore/>
+              </backingStore>
+            </disk>
+            <disk type='file' device='cdrom'>
+              <source file='/data/vms/a/seed.iso' index='1'/>
+              <backingStore/>
+            </disk>
+            <console type='pty'><source path='/dev/pts/1'/></console>
+            </devices></domain>";
+        let expected = [
+            "/data/vms/a/overlay.qcow2",
+            "/data/images/ubuntu24/20261129.29/disk.qcow2",
+            "/data/vms/a/seed.iso",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(disk_files(xml).unwrap(), expected);
+        assert!(disk_files("<domain>").is_err());
     }
 
     #[test]

@@ -92,6 +92,8 @@ async fn a_vm_is_removed_without_a_trace() {
     assert_eq!(runner().await.unwrap().name, name);
     let folder = executor.vms.folder(&name);
     assert!(folder.overlay().is_file() && folder.console().is_file());
+    let disks = executor.hypervisor.disks_in_use().await.unwrap();
+    assert!(disks.contains(&executor.catalog.disk(&host.image)));
     // Give the firmware and the kernel time to use everything they can.
     tokio::time::sleep(Duration::from_secs(15)).await;
 

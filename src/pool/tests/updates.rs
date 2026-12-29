@@ -447,19 +447,14 @@ async fn an_image_stays_as_long_as_a_vm_uses_it() {
     updates.tidy().await;
     assert_eq!(updates.status(OLD), Some(Status::Active));
 
-    // One whose vm.json is lost.
-    let lost = updates.setup.dir.path().join("vms/lost");
-    std::fs::create_dir(&lost).unwrap();
+    // Its folder is lost, but it still runs.
     let base = updates.setup.executor.catalog.disk(&image(OLD));
-    let mut create = std::process::Command::new("qemu-img");
-    create.args(["create", "-q", "-u", "-f", "qcow2", "-F", "qcow2", "-b"]);
-    create.arg(&base).arg(lost.join("overlay.qcow2")).arg("1M");
-    crate::files::run(&mut create).unwrap();
+    updates.setup.hypervisor.add_domain_on(&record.name, base);
     updates.setup.executor.vms.remove(&record.name).unwrap();
     updates.tidy().await;
     assert_eq!(updates.status(OLD), Some(Status::Retired));
 
-    std::fs::remove_dir_all(lost).unwrap();
+    updates.setup.hypervisor.power_off(&record.name);
     updates.tidy().await;
     assert_eq!(updates.status(OLD), None);
 }

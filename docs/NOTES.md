@@ -113,6 +113,21 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 - **Time to online.** 33 to 37 seconds on x64 and 35 to 46 seconds on arm64, with two VMs starting at once. The longest times are right after the host boots.
 - **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Another time, two jobs started 80 to 110 seconds after they were created, also with idle runners. Compare the times of the run and the job (`created_at`, `started_at`) before looking for the cause on the host.
 
+## Updates and rollouts
+
+Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
+
+- **A real rollout.** With an older image active and a stream of test jobs running, `update --now` built the newest release, tested it, made it the active image and replaced every VM. No job failed. On x64, the test included a canary workflow.
+
+| Host | Jobs that ran | Until every VM had the new image |
+|---|---|---|
+| Core i5-6500T | 11, all passed | 5 min 8 s |
+| Raspberry Pi 5 | 10, all passed | 4 min 28 s |
+
+- **Images in use.** Before an old image is deleted, libvirt is asked which files the disks of running VMs are based on. `qemu-img info` can't tell: libvirt gives the disk of a running VM to QEMU's user with the mode 0600, so the service can't read it.
+- **Runs without a job.** Three more runs that were dispatched during that test stayed `queued`, with an empty list of jobs. GitHub never created their jobs, so no runner could take them. All three were dispatched before the image was switched.
+- **Switching the image as jobs arrive.** 12 times on each host, two jobs were dispatched and the active image was switched 0 to 4 seconds later. All 48 jobs passed. Five idle VMs were drained in that time. GitHub never had to refuse the removal of a runner that had just got a job, so that case is only covered by the check of its API above and by the unit tests.
+
 ## Firewall
 
 - libvirt writes its rules through iptables-nft on Ubuntu 26.04 (`firewall_backend` isn't set, and it picks iptables). They are in `table ip filter` and `table ip nat`, next to our `table inet kvm_runners`.
