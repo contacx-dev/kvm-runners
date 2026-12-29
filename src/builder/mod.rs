@@ -6,7 +6,7 @@ mod finalize;
 mod packer;
 mod patch;
 
-use std::fs::{self, DirBuilder, File, TryLockError};
+use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,7 +50,10 @@ impl Builder<'_> {
         let catalog = Catalog::new(data_dir);
         fs::create_dir_all(data_dir)
             .with_context(|| format!("can't create {}", data_dir.display()))?;
-        let _lock = lock(data_dir)?;
+        // Only one build runs on this host, in the service or from the command
+        // line.
+        let _lock = files::lock(&data_dir.join("build.lock"))?
+            .context("another build is running on this host")?;
         if catalog.dir(id).exists() {
             bail!(
                 "{} exists already. Delete it first to build it again",
@@ -260,25 +263,6 @@ impl Builder<'_> {
     }
 }
 
-/// Makes sure that only one build runs on this host, in the service or from the
-/// command line. The lock ends with the returned file.
-fn lock(data_dir: &Path) -> Result<File> {
-    let path = data_dir.join("build.lock");
-    let file = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("can't open {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => bail!("another build is running on this host"),
-        Err(TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("can't lock {}", path.display()))
-        }
-    }
-}
-
 fn remove_dir(dir: &Path) -> Result<()> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -336,16 +320,6 @@ pub fn check_line(line: ImageLine, arch: HostArch) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_one_build_gets_the_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = lock(dir.path()).unwrap();
-        let err = lock(dir.path()).unwrap_err();
-        assert!(err.to_string().contains("another build"), "{err}");
-        drop(first);
-        lock(dir.path()).unwrap();
-    }
 
     #[test]
     fn checksums_are_found_by_the_whole_name() {

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use chrono::Utc;
 
 use crate::SpawnArgs;
 use crate::arch::ImageLine;
@@ -94,12 +95,15 @@ pub async fn spawn(config: &Config, executor: &Executor, args: &SpawnArgs) -> Re
     executor.hypervisor.ensure_network().await?;
     println!("starting {name} from {image}");
     let record = executor
-        .spawn(NewVm {
-            name: name.clone(),
-            pool,
-            image,
-            labels,
-        })
+        .spawn(
+            NewVm {
+                name: name.clone(),
+                pool,
+                image,
+                labels,
+            },
+            Utc::now(),
+        )
         .await?;
     let console = executor.vms.folder(&name).console();
     println!(

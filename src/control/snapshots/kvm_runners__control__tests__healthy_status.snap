@@ -1,0 +1,14 @@
+---
+source: src/control/mod.rs
+expression: status().table(now())
+---
+kvm-runners 0.1.0 on bm01 (x64)
+
+POOL      IMAGE                 SIZE  IDLE  BUSY  STARTING  STATE
+ubuntu24  ubuntu24/20261129.29  3     1     1     1         ok
+new       none                  1     0     0     0         no image
+
+VM                           IMAGE                 STATE     AGE
+kvmr-bm01-ubuntu24-0a1b2c3d  ubuntu24/20261129.29  idle      2d2h
+kvmr-bm01-ubuntu24-1a1b2c3d  ubuntu24/20261129.29  busy      1h15m
+kvmr-bm01-ubuntu24-2a1b2c3d  ubuntu24/20261129.29  starting  0s

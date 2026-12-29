@@ -1,0 +1,24 @@
+[Unit]
+Description=Ephemeral GitHub Actions runners in KVM virtual machines
+Documentation=https://github.com/contacx-dev/kvm-runners
+# Without the firewall rules, VMs could reach the local network, so none start.
+Requires=kvm-runners-firewall.service
+After=kvm-runners-firewall.service
+Wants=network-online.target libvirtd.service
+After=network-online.target libvirtd.service
+
+[Service]
+User=kvm-runners
+SupplementaryGroups=libvirt kvm
+ExecStart=/usr/bin/kvm-runners run -c /etc/kvm-runners/config.toml
+StateDirectory=kvm-runners
+RuntimeDirectory=kvm-runners
+Restart=always
+RestartSec=10
+# SIGTERM goes to the service only, which then stops a running build itself. The
+# VMs belong to libvirt and keep running.
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

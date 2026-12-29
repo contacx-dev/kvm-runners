@@ -1,25 +1,31 @@
 //! Creates and removes VMs, each with its runner and its folder.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tracing::{info, warn};
 
 use crate::arch::HostArch;
 use crate::config::{Config, PoolConfig, RunnerScope};
-use crate::github::Client;
+use crate::github::{self, Client};
 use crate::hypervisor::libvirt::LibvirtHypervisor;
 use crate::hypervisor::{Hypervisor, VmSpec};
 use crate::images::{Catalog, ImageId};
 use crate::vms::{VmRecord, VmStore};
 
+/// How many console logs of failed VMs to keep.
+const KEEP_FAILED_VMS: usize = 20;
+
 pub struct Executor {
-    pub client: Client,
+    pub client: Arc<Client>,
     pub scope: RunnerScope,
     pub hypervisor: Arc<dyn Hypervisor>,
     pub vms: VmStore,
     pub catalog: Catalog,
+    pub failed_vms: PathBuf,
 }
 
 pub struct NewVm<'a> {
@@ -34,17 +40,18 @@ impl Executor {
     pub fn new(config: &Config, arch: HostArch) -> Result<Self> {
         let auth = config.github.auth().map_err(anyhow::Error::msg)?;
         Ok(Self {
-            client: Client::new(&auth)?,
+            client: Arc::new(Client::new(&auth)?),
             scope: config.github.scope().map_err(anyhow::Error::msg)?,
             hypervisor: Arc::new(LibvirtHypervisor::new(config, arch)?),
             vms: VmStore::new(&config.data_dir),
             catalog: Catalog::new(&config.data_dir),
+            failed_vms: config.data_dir.join("failed-vms"),
         })
     }
 
     /// Creates the runner on GitHub, then the VM for it. If the VM fails, both
     /// are removed again.
-    pub async fn spawn(&self, vm: NewVm<'_>) -> Result<VmRecord> {
+    pub async fn spawn(&self, vm: NewVm<'_>, now: DateTime<Utc>) -> Result<VmRecord> {
         let pool = vm.pool;
         let group = pool.runner_group_id.unwrap_or(1);
         let jit = self
@@ -54,9 +61,9 @@ impl Executor {
         let record = VmRecord {
             name: vm.name.clone(),
             pool: pool.name.clone(),
-            image: vm.image.to_string(),
+            image: vm.image,
             runner_id: jit.runner.id,
-            created_at: Utc::now(),
+            created_at: now,
         };
         let create = async {
             let folder = self.vms.create(&record)?;
@@ -82,8 +89,21 @@ impl Executor {
             }
             return Err(e);
         }
-        info!(vm = record.name, image = record.image, "started a VM");
+        info!(vm = record.name, image = %record.image, "started a VM");
         Ok(record)
+    }
+
+    /// Removes a VM unless it's running a job. GitHub decides that: it doesn't
+    /// delete a busy runner, and gives no job to a deleted one. Returns whether
+    /// the VM is gone.
+    pub async fn drain(&self, name: &str, runner_id: u64) -> Result<bool> {
+        match self.client.delete_runner(&self.scope, runner_id).await {
+            Ok(()) => {}
+            Err(github::Error::RunnerBusy(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        self.remove(name, None).await?;
+        Ok(true)
     }
 
     /// Destroys a VM, and deletes its runner and its folder. Whatever is gone
@@ -97,6 +117,29 @@ impl Executor {
                 .with_context(|| format!("can't delete the runner of {name}"))?;
         }
         self.vms.remove(name)
+    }
+
+    /// Keeps the console log of a VM that failed, because its folder goes.
+    pub fn keep_console(&self, name: &str) -> Result<()> {
+        let console = self.vms.folder(name).console();
+        if !console.exists() {
+            return Ok(());
+        }
+        let folder = self.failed_vms.join(name);
+        fs::create_dir_all(&folder)?;
+        fs::copy(console, folder.join("console.log"))?;
+
+        let mut kept = fs::read_dir(&self.failed_vms)?
+            .map(|entry| {
+                let entry = entry?;
+                Ok((entry.metadata()?.modified()?, entry.path()))
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        kept.sort();
+        for (_, old) in kept.iter().rev().skip(KEEP_FAILED_VMS) {
+            fs::remove_dir_all(old)?;
+        }
+        Ok(())
     }
 }
 
@@ -136,11 +179,12 @@ mod tests {
         let hypervisor = Arc::new(FakeHypervisor::default());
         Setup {
             executor: Executor {
-                client: Client::for_tests(&server.uri()),
+                client: Arc::new(Client::for_tests(&server.uri())),
                 scope: RunnerScope::Org("my-org".into()),
                 hypervisor: hypervisor.clone(),
                 vms: VmStore::new(dir.path()),
                 catalog: Catalog::new(dir.path()),
+                failed_vms: dir.path().join("failed-vms"),
             },
             hypervisor,
             config: Config::parse(include_str!("../../packaging/config.example.toml")).unwrap(),
@@ -177,9 +221,9 @@ mod tests {
     async fn a_vm_from_spawn_to_removal() {
         let setup = setup().await;
         let executor = &setup.executor;
-        let record = executor.spawn(setup.new_vm()).await.unwrap();
+        let record = executor.spawn(setup.new_vm(), Utc::now()).await.unwrap();
         assert_eq!(record.runner_id, 7);
-        assert_eq!(record.image, "ubuntu24/20261129.29-minimal");
+        assert_eq!(record.image.to_string(), "ubuntu24/20261129.29-minimal");
         assert_eq!(executor.vms.get(NAME).unwrap(), Some(record));
         assert!(setup.hypervisor.console_attached(NAME));
 
@@ -194,7 +238,11 @@ mod tests {
         let setup = setup().await;
         setup.hypervisor.fail_creates(Some("no space left"));
         setup.on_delete(204).await;
-        let err = setup.executor.spawn(setup.new_vm()).await.unwrap_err();
+        let err = setup
+            .executor
+            .spawn(setup.new_vm(), Utc::now())
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("no space left"));
         assert!(setup.executor.vms.list().unwrap().is_empty());
     }
@@ -202,7 +250,11 @@ mod tests {
     #[tokio::test]
     async fn the_folder_stays_until_the_runner_is_gone() {
         let setup = setup().await;
-        setup.executor.spawn(setup.new_vm()).await.unwrap();
+        setup
+            .executor
+            .spawn(setup.new_vm(), Utc::now())
+            .await
+            .unwrap();
         setup.on_delete(422).await;
         assert!(setup.executor.remove(NAME, Some(7)).await.is_err());
         assert_eq!(setup.executor.vms.list().unwrap().len(), 1);

@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::files;
+use crate::images::ImageId;
 
 const RECORD: &str = "vm.json";
 
@@ -28,8 +29,7 @@ pub fn new_name(host_id: &str, pool: &str) -> String {
 pub struct VmRecord {
     pub name: String,
     pub pool: String,
-    /// The image in the form `ubuntu24/20261129.29`.
-    pub image: String,
+    pub image: ImageId,
     pub runner_id: u64,
     pub created_at: DateTime<Utc>,
 }
@@ -173,7 +173,7 @@ mod tests {
         VmRecord {
             name: name.into(),
             pool: "ubuntu24".into(),
-            image: "ubuntu24/20261129.29".into(),
+            image: "ubuntu24/20261129.29".parse().unwrap(),
             runner_id: 7,
             created_at: Utc::now(),
         }

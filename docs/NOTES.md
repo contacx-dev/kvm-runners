@@ -70,3 +70,23 @@ Checked on 2026-12-29 with libvirt 12.0.0 on Ubuntu 26.04, on x64 (Core i5-6500T
 - **Time.** `debug spawn` with a short job takes 42 s on x64 and 47 s on arm64, from the start of the command until the VM is gone.
 
 To run the tests with real VMs on a host that has a built image, use `KVMR_TEST_CONFIG=<config file> cargo test -- --ignored`.
+
+## Pools and the service
+
+Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
+
+- **The runner agent's exit code** is 0 even if it refuses its JIT config, so it doesn't tell a failed start from a finished job. GitHub does: it deletes a runner after its job, while one that never connected stays in the list as offline. The reconciler counts a VM as failed if it ended, its runner was never seen online, and GitHub still has the runner.
+- **What counts as a failure.** Only VMs that this process has seen running. Otherwise a restart of the host, which ends all VMs at once, could set off the crash loop breaker and roll back a good image.
+- **After a restart or an outage of GitHub**, nothing is killed for `vm.register_timeout`. Idle VMs can still be drained, because GitHub refuses to delete a runner that has a job.
+- **Batches.** `rollout.batch_size` limits how many VMs of a pool are out of service in a rollout: those that are missing or not online yet count too. Without that, a pass every 10 seconds would drain the whole pool before the first replacement is online.
+- **Two more reasons to act** that the plan doesn't list: a runner that was online but hasn't been for `vm.register_timeout` (for example because the guest hangs while it shuts down), and more VMs than `size` after the pool was made smaller.
+- **Failed starts.** If a VM can't be started at all, the pool waits 10 seconds before the next try, then twice as long each time, up to 5 minutes. Every try creates a runner on GitHub, so trying in every pass would use up the rate limit.
+- **Time to online.** 33 to 37 seconds on x64 with two VMs starting at once.
+- **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Compare the job's `created_at` with the run's before looking for the cause on the host.
+
+## Firewall
+
+- libvirt writes its rules through iptables-nft on Ubuntu 26.04 (`firewall_backend` isn't set, and it picks iptables). They are in `table ip filter` and `table ip nat`, next to our `table inet kvm_runners`.
+- A blocked connection fails within 50 ms with "Couldn't connect to server".
+- A name in the host's `/etc/hosts` and in the LAN's DNS isn't found by a job. The public DNS forwarders don't know it.
+- If the rules can't be rendered, `kvm-runners-firewall` fails, `kvm-runners` doesn't start, and the old rules stay loaded.

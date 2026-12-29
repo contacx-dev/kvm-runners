@@ -1,6 +1,6 @@
 //! Small helpers for files and child processes.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
@@ -22,6 +22,24 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
         File::open(folder)?.sync_all()
     };
     write().with_context(|| format!("can't write {}", path.display()))
+}
+
+/// Locks a file, which it creates if needed. The lock ends with the returned
+/// `File`, or with the process. `None` means that someone else has it.
+pub fn lock(path: &Path) -> Result<Option<File>> {
+    let file = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("can't open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("can't lock {}", path.display()))
+        }
+    }
 }
 
 /// The SHA-256 of a file. It may take minutes, so run it on a blocking thread.
@@ -70,6 +88,23 @@ mod tests {
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_lock_has_one_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let first = lock(&path).unwrap();
+        assert!(first.is_some());
+        assert!(lock(&path).unwrap().is_none());
+        drop(first);
+        // A process that another test is starting right now holds a copy of
+        // every open file until it runs its program.
+        let free = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            lock(&path).unwrap().is_some()
+        });
+        assert!(free);
     }
 
     #[test]

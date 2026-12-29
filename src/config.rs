@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use croner::parser::{CronParser, Seconds, Year};
-use globset::GlobBuilder;
+use globset::{GlobBuilder, GlobMatcher};
 use regex::Regex;
 use serde::Deserialize;
 
@@ -569,7 +569,7 @@ impl Config {
             report.error(e);
         }
         for pattern in &self.github.allow_public_repos {
-            if let Err(e) = check_repo_pattern(pattern) {
+            if let Err(e) = repo_pattern(pattern) {
                 report.error(format!("github.allow_public_repos: {e}"));
             }
         }
@@ -765,7 +765,9 @@ impl Config {
     }
 }
 
-fn check_repo_pattern(pattern: &str) -> Result<(), String> {
+/// An entry of `github.allow_public_repos`. GitHub's names ignore case. `*`
+/// doesn't match the `/`.
+pub fn repo_pattern(pattern: &str) -> Result<GlobMatcher, String> {
     let has_form = pattern
         .split_once('/')
         .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'));
@@ -778,7 +780,7 @@ fn check_repo_pattern(pattern: &str) -> Result<(), String> {
         .case_insensitive(true)
         .literal_separator(true)
         .build()
-        .map(drop)
+        .map(|glob| glob.compile_matcher())
         .map_err(|e| format!("{pattern:?} is not a valid pattern: {}", e.kind()))
 }
 

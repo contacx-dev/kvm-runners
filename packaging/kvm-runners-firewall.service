@@ -1,0 +1,16 @@
+[Unit]
+Description=Firewall rules for the VMs of kvm-runners
+Documentation=https://github.com/contacx-dev/kvm-runners
+# Ubuntu's nftables.service starts with an empty ruleset.
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Two steps instead of a pipe: nft would accept the empty output of a failed
+# render. There's no ExecStop, so stopping this leaves the rules in place.
+ExecStartPre=/usr/bin/kvm-runners firewall render -c /etc/kvm-runners/config.toml -o /run/kvm-runners-firewall.nft
+ExecStart=/usr/sbin/nft -f /run/kvm-runners-firewall.nft
+
+[Install]
+WantedBy=multi-user.target

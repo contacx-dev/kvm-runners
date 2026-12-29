@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use tokio::sync::Mutex;
 
 use super::execute::{Executor, NewVm};
@@ -69,12 +70,15 @@ async fn a_vm_is_removed_without_a_trace() {
     let executor = &host.executor;
     let name = name("remove");
     let record = executor
-        .spawn(NewVm {
-            name: name.clone(),
-            pool: &host.config.pools[0],
-            image: host.image,
-            labels: std::slice::from_ref(&name),
-        })
+        .spawn(
+            NewVm {
+                name: name.clone(),
+                pool: &host.config.pools[0],
+                image: host.image,
+                labels: std::slice::from_ref(&name),
+            },
+            Utc::now(),
+        )
         .await
         .unwrap();
     assert_eq!(host.state(&name).await, Some(DomainState::Running));

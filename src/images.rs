@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -16,8 +17,10 @@ use crate::upstream::ImageVersion;
 const META: &str = "image.json";
 const MINIMAL_SUFFIX: &str = "-minimal";
 
-/// An image that is or can be in the catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// An image that is or can be in the catalog. Written as
+/// `ubuntu24/20261129.29-minimal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ImageId {
     pub version: ImageVersion,
     pub profile: Profile,
@@ -48,6 +51,30 @@ impl ImageId {
 impl fmt::Display for ImageId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.version.line, self.folder())
+    }
+}
+
+impl FromStr for ImageId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        s.split_once('/')
+            .and_then(|(line, folder)| Self::from_folder(line.parse().ok()?, folder))
+            .ok_or_else(|| format!("{s:?} is not an image, such as \"ubuntu24/20261129.29\""))
+    }
+}
+
+impl TryFrom<String> for ImageId {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<ImageId> for String {
+    fn from(id: ImageId) -> Self {
+        id.to_string()
     }
 }
 

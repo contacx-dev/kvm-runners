@@ -2,6 +2,8 @@
 
 mod auth;
 mod dispatch;
+#[cfg(test)]
+pub mod fake;
 mod releases;
 mod runners;
 #[cfg(test)]
@@ -21,6 +23,7 @@ use serde_json::Value;
 use crate::config::GithubAuth;
 use auth::Auth;
 pub use releases::{Release, runner_asset};
+pub use runners::Runner;
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";

@@ -20,6 +20,7 @@ mod metrics;
 mod notify;
 mod pool;
 mod scheduler;
+mod service;
 mod state;
 mod templates;
 mod upstream;
@@ -37,7 +38,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::arch::{HostArch, ImageLine};
 use crate::builder::Builder;
-use crate::config::{Config, Profile, Report, UpstreamConfig};
+use crate::config::{Config, ControlConfig, Profile, Report, UpstreamConfig};
 use crate::github::Client;
 use crate::hostcheck::HostFacts;
 use crate::images::ImageId;
@@ -253,14 +254,40 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
         Command::Config(ConfigCommand::Validate { arch, host }) => {
             validate_config(cli.config_path(), *arch, *host)
         }
-        Command::Run => not_built_yet("run", 4),
+        Command::Run => {
+            let config = Config::load(cli.config_path())?;
+            service::run(config, HostArch::detect()?, cancel_on_signal()?).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Build(args) if args.foreground => build_foreground(cli, args).await,
-        Command::Build(_) => not_built_yet("build without --foreground", 4),
+        Command::Build(_) => not_built_yet("build without --foreground", 6),
         Command::Update { .. } => not_built_yet("update", 6),
         Command::Upstream(UpstreamCommand::Latest { line }) => upstream_latest(cli, *line).await,
-        Command::Image(_) => not_built_yet("image", 6),
-        Command::Pool(_) => not_built_yet("pool", 4),
-        Command::Status { .. } => not_built_yet("status", 4),
+        Command::Image(ImageCommand::List) => not_built_yet("image list", 6),
+        Command::Image(ImageCommand::Activate { pool, version }) => {
+            control(cli)?.activate(pool, version).await?;
+            println!("pool {pool} now uses {version}. Idle VMs are replaced a few at a time");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Pool(PoolCommand::Drain { pool }) => {
+            control(cli)?.drain(pool).await?;
+            println!("pool {pool} is paused. Its idle VMs go now, and busy ones after their job");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Pool(PoolCommand::Resume { pool }) => {
+            control(cli)?.resume(pool).await?;
+            println!("pool {pool} starts VMs again");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Status { json } => {
+            let status = control(cli)?.status().await?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print!("{}", status.table(chrono::Utc::now()));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Firewall(FirewallCommand::Render { output }) => {
             render_firewall(cli.config_path(), output.as_deref())
         }
@@ -293,6 +320,33 @@ fn not_built_yet(command: &str, phase: u8) -> Result<ExitCode> {
     bail!("`{command}` is not implemented yet. It comes in phase {phase} of the plan")
 }
 
+/// The client for the running service.
+fn control(cli: &Cli) -> Result<control::client::Client> {
+    // People who may use the socket needn't be able to read the config, so
+    // without one, the default path is tried.
+    let socket = match Config::load(cli.config_path()) {
+        Ok(config) => config.control.socket,
+        Err(_) if cli.config.is_none() => ControlConfig::default().socket,
+        Err(e) => return Err(e),
+    };
+    control::client::Client::new(&socket)
+}
+
+/// Cancelled by Ctrl-C and by systemd's SIGTERM.
+fn cancel_on_signal() -> Result<CancellationToken> {
+    let cancel = CancellationToken::new();
+    let on_signal = cancel.clone();
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        on_signal.cancel();
+    });
+    Ok(cancel)
+}
+
 async fn build_foreground(cli: &Cli, args: &BuildArgs) -> Result<ExitCode> {
     let arch = HostArch::detect()?;
     builder::check_line(args.line, arch)?;
@@ -319,16 +373,7 @@ async fn build_foreground(cli: &Cli, args: &BuildArgs) -> Result<ExitCode> {
         profile: args.profile.unwrap_or(config.build.profile),
     };
 
-    let cancel = CancellationToken::new();
-    let on_signal = cancel.clone();
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-        on_signal.cancel();
-    });
+    let cancel = cancel_on_signal()?;
     let builder = Builder {
         config: &config,
         client: &client,

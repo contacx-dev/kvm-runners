@@ -1,0 +1,11 @@
+---
+source: src/control/mod.rs
+expression: status.table(now())
+---
+kvm-runners 0.1.0 on bm01 (x64)
+PROBLEM: can't list the runners on GitHub: timeout
+BLOCKED: these public repos can use the runners, but aren't in github.allow_public_repos: my-org/website
+
+POOL      IMAGE                 SIZE  IDLE  BUSY  STARTING  STATE
+ubuntu24  ubuntu24/20261129.29  3     0     0     0         blocked
+new       none                  1     0     0     0         blocked
