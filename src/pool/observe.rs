@@ -216,15 +216,17 @@ pub async fn observe(
                 // One that was online before this process started says nothing
                 // about how long that took.
                 if !new {
-                    let took = (now - record.created_at).as_seconds_f64();
-                    executor.counters.vm_online(&record.pool, took);
+                    let took = now - record.created_at;
+                    executor
+                        .counters
+                        .vm_online(&record.pool, took.as_seconds_f64());
+                    info!(
+                        vm = record.name,
+                        pool = record.pool,
+                        seconds = took.num_seconds(),
+                        "the runner is online"
+                    );
                 }
-                info!(
-                    vm = record.name,
-                    pool = record.pool,
-                    seconds = (now - record.created_at).num_seconds(),
-                    "the runner is online"
-                );
                 if let Some(pool) = tracker.pools.get_mut(&record.pool)
                     && pool.image == Some(record.image)
                 {
