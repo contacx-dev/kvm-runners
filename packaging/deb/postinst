@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    if ! getent passwd kvm-runners >/dev/null; then
+        adduser --quiet --system --group --no-create-home \
+            --home /var/lib/kvm-runners kvm-runners
+    fi
+    for group in kvm libvirt; do
+        adduser --quiet kvm-runners "$group"
+    done
+    # The config can hold a webhook URL, and the credentials lie next to it.
+    if [ ! -d /etc/kvm-runners ]; then
+        install -d -m 0750 -o root -g kvm-runners /etc/kvm-runners
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        # After an upgrade. Running VMs aren't touched.
+        if [ -n "$2" ]; then
+            systemctl try-restart kvm-runners-firewall.service kvm-runners.service
+        fi
+    fi
+fi

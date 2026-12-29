@@ -267,6 +267,13 @@ impl Updates {
             }
         }
         for failure in &self.failures {
+            if failure.tries == 0 {
+                text += &format!(
+                    "SKIPPED: {}. The pools went back to an older image, so it isn't built again\n",
+                    failure.image
+                );
+                continue;
+            }
             let next = if failure.given_up {
                 "It isn't tried again"
             } else {
@@ -418,6 +425,13 @@ mod tests {
             last_try: now() - chrono::Duration::hours(3),
             given_up: false,
         }];
+        // One that was rolled back and then deleted.
+        status.updates.failures.push(Failure {
+            image: "ubuntu24/20261206.31".into(),
+            tries: 0,
+            last_try: now(),
+            given_up: true,
+        });
         insta::assert_snapshot!(status.table(now()));
     }
 

@@ -1,0 +1,89 @@
+name: Release
+
+# A version tag publishes a release. Started by hand, it only builds the
+# packages, for a test.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            arch: amd64
+          - runner: ubuntu-26.04-arm
+            arch: arm64
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      - name: Install libvirt headers and the tools that the tests run
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvirt-dev pkg-config qemu-utils xorriso
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: cargo install cargo-deb --version 3.8.0 --locked
+      - run: cargo test --locked --release
+      - run: cargo deb --locked --variant ${{ matrix.arch }} --output dist/
+      - name: Pack the tarball
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
+          name="kvm-runners_${version}_${{ matrix.arch }}"
+          mkdir "$name"
+          cp target/release/kvm-runners README.md LICENSE-* packaging/*.service \
+            packaging/config.example.toml docs/INSTALL.md docs/OPERATIONS.md "$name"
+          tar -czf "dist/$name.tar.gz" "$name"
+      - name: Install the package
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/*.deb
+          kvm-runners --version
+          systemd-analyze verify kvm-runners.service kvm-runners-firewall.service
+          id kvm-runners
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-runners-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind= ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $kind dist/*

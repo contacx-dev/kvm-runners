@@ -96,4 +96,4 @@ socket = "/run/kvm-runners/control.sock"
 listen = "127.0.0.1:9466"               # Prometheus metrics. "" turns them off
 
 [notify]
-webhook_url = ""                        # a Slack or Teams incoming webhook. "" turns notifications off
+webhook_url = ""                        # a webhook of Slack, Teams or something else. "" turns notifications off

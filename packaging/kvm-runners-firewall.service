@@ -12,5 +12,16 @@ RemainAfterExit=yes
 ExecStartPre=/usr/bin/kvm-runners firewall render -c /etc/kvm-runners/config.toml -o /run/kvm-runners-firewall.nft
 ExecStart=/usr/sbin/nft -f /run/kvm-runners-firewall.nft
 
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+# The second one is for a config that belongs to another user than root.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+
 [Install]
 WantedBy=multi-user.target

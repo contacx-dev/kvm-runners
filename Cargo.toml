@@ -42,3 +42,35 @@ virt = "0.4.3"
 insta = "1.49.0"
 tempfile = "3.27.0"
 wiremock = "0.6.5"
+
+[package.metadata.deb]
+maintainer = "The kvm-runners contributors <contacx-dev@users.noreply.github.com>"
+copyright = "The kvm-runners contributors"
+revision = ""
+section = "admin"
+priority = "optional"
+extended-description = """\
+Runs GitHub Actions jobs on your own server. Every job gets a fresh virtual \
+machine with GitHub's own runner image, and the images are rebuilt and rolled \
+out when GitHub releases new ones."""
+# Packer comes from HashiCorp's own apt repo, or from somewhere else.
+recommends = "packer"
+maintainer-scripts = "packaging/deb"
+assets = [
+    ["target/release/kvm-runners", "usr/bin/", "755"],
+    ["packaging/kvm-runners.service", "usr/lib/systemd/system/", "644"],
+    ["packaging/kvm-runners-firewall.service", "usr/lib/systemd/system/", "644"],
+    ["packaging/config.example.toml", "usr/share/doc/kvm-runners/", "644"],
+    ["README.md", "usr/share/doc/kvm-runners/", "644"],
+    ["docs/INSTALL.md", "usr/share/doc/kvm-runners/", "644"],
+    ["docs/OPERATIONS.md", "usr/share/doc/kvm-runners/", "644"],
+]
+
+# `cargo deb --variant <architecture>`
+[package.metadata.deb.variants.amd64]
+name = "kvm-runners"
+depends = "$auto, adduser, libvirt-clients, libvirt-daemon-system, nftables, qemu-system-x86, qemu-utils, xorriso"
+
+[package.metadata.deb.variants.arm64]
+name = "kvm-runners"
+depends = "$auto, adduser, libvirt-clients, libvirt-daemon-system, nftables, qemu-efi-aarch64, qemu-system-arm, qemu-utils, xorriso"

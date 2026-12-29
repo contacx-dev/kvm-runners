@@ -3,15 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde_json::json;
 use tracing::warn;
 
 use crate::images::ImageId;
 
 const TRIES: u32 = 4;
 
-/// Slack and Teams show `text` and ignore the rest.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Event {
     pub event: &'static str,
     pub pool: Option<String>,
@@ -92,19 +91,46 @@ impl Notifier {
     }
 }
 
-async fn post(http: &reqwest::Client, url: &str, host_id: &str, event: &Event) {
-    #[derive(Serialize)]
-    struct Body<'a> {
-        text: String,
-        host_id: &'a str,
-        #[serde(flatten)]
-        event: &'a Event,
+/// The addresses of webhooks from Teams' Workflows app. Its older webhooks were
+/// retired in 2026.
+fn is_teams(url: &str) -> bool {
+    let host = reqwest::Url::parse(url).ok();
+    let host = host.as_ref().and_then(|url| url.host_str());
+    host.is_some_and(|host| {
+        host.ends_with(".logic.azure.com") || host.ends_with(".api.powerplatform.com")
+    })
+}
+
+/// Slack shows `text` and ignores the rest. Teams shows only cards. They go to
+/// Teams alone, because Slack has another meaning for `attachments`.
+fn body(url: &str, host_id: &str, event: &Event) -> serde_json::Value {
+    let text = format!("kvm-runners on {host_id}: {}", event.message);
+    let mut body = json!({
+        "text": text,
+        "host_id": host_id,
+        "event": event.event,
+        "pool": event.pool,
+        "image": event.image,
+        "version": event.version,
+        "message": event.message,
+    });
+    if is_teams(url) {
+        body["type"] = "message".into();
+        body["attachments"] = json!([{
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": [{ "type": "TextBlock", "text": text, "wrap": true }],
+            },
+        }]);
     }
-    let body = Body {
-        text: format!("kvm-runners on {host_id}: {}", event.message),
-        host_id,
-        event,
-    };
+    body
+}
+
+async fn post(http: &reqwest::Client, url: &str, host_id: &str, event: &Event) {
+    let body = body(url, host_id, event);
     let mut delay = Duration::from_secs(2);
     for attempt in 1..=TRIES {
         let answer = http
@@ -132,14 +158,13 @@ async fn post(http: &reqwest::Client, url: &str, host_id: &str, event: &Event) {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
     #[tokio::test]
-    async fn the_payload_fits_slack_and_teams() {
+    async fn an_event_is_posted_as_json() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/hook"))
@@ -162,5 +187,26 @@ mod tests {
             .image(&image);
         let url = format!("{}/hook", server.uri());
         post(&reqwest::Client::new(), &url, "bm01", &event).await;
+    }
+
+    #[test]
+    fn only_teams_gets_a_card() {
+        let event = Event::new("crash_loop", "It broke.");
+        for url in [
+            "https://prod-01.westeurope.logic.azure.com:443/workflows/abc?sig=x",
+            "https://default0a.1b.environment.api.powerplatform.com:443/powerautomate/x?sig=y",
+        ] {
+            let body = body(url, "bm01", &event);
+            let card = &body["attachments"][0]["content"];
+            assert_eq!(card["body"][0]["text"], "kvm-runners on bm01: It broke.");
+            assert_eq!(body["event"], "crash_loop");
+        }
+        for url in [
+            "https://hooks.slack.com/services/T/B/x",
+            "https://logic.azure.com.example.org/x",
+            "https://example.org/.logic.azure.com",
+        ] {
+            assert!(body(url, "bm01", &event).get("attachments").is_none());
+        }
     }
 }
