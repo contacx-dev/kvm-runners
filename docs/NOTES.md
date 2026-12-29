@@ -81,12 +81,14 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 - **Batches.** `rollout.batch_size` limits how many VMs of a pool are out of service in a rollout: those that are missing or not online yet count too. Without that, a pass every 10 seconds would drain the whole pool before the first replacement is online.
 - **Two more reasons to act** that the plan doesn't list: a runner that was online but hasn't been for `vm.register_timeout` (for example because the guest hangs while it shuts down), and more VMs than `size` after the pool was made smaller.
 - **Failed starts.** If a VM can't be started at all, the pool waits 10 seconds before the next try, then twice as long each time, up to 5 minutes. Every try creates a runner on GitHub, so trying in every pass would use up the rate limit.
-- **Time to online.** 33 to 37 seconds on x64 with two VMs starting at once.
-- **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Compare the job's `created_at` with the run's before looking for the cause on the host.
+- **Time to online.** 33 to 37 seconds on x64 and 35 to 46 seconds on arm64, with two VMs starting at once. The longest times are right after the host boots.
+- **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Another time, two jobs started 80 to 110 seconds after they were created, also with idle runners. Compare the times of the run and the job (`created_at`, `started_at`) before looking for the cause on the host.
 
 ## Firewall
 
 - libvirt writes its rules through iptables-nft on Ubuntu 26.04 (`firewall_backend` isn't set, and it picks iptables). They are in `table ip filter` and `table ip nat`, next to our `table inet kvm_runners`.
 - A blocked connection fails within 50 ms with "Couldn't connect to server".
 - A name in the host's `/etc/hosts` and in the LAN's DNS isn't found by a job. The public DNS forwarders don't know it.
+- The same addresses are blocked after libvirtd restarts and after the host reboots, on both hosts. `kvm-runners-firewall` loads the rules before `kvm-runners` starts.
+- With `egress.internet_only = false`, a job reaches the LAN gateway and other LAN machines, but still not the host's LAN address or its bridge address.
 - If the rules can't be rendered, `kvm-runners-firewall` fails, `kvm-runners` doesn't start, and the old rules stay loaded.

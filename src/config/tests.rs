@@ -229,6 +229,10 @@ fn public_repo_patterns() {
     assert_clean(|c| {
         c.github.allow_public_repos = vec!["my-org/docs-*".into(), "my-user/website".into()]
     });
+
+    let docs = repo_pattern("my-org/docs*").unwrap();
+    assert!(docs.is_match("My-Org/Docs-API"), "case doesn't matter");
+    assert!(!docs.is_match("my-org/docs/api"), "`*` doesn't match `/`");
 }
 
 #[test]
