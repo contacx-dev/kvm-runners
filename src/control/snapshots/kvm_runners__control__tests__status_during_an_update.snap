@@ -3,7 +3,7 @@ source: src/control/mod.rs
 expression: status.table(now())
 ---
 kvm-runners 0.1.0 on bm01 (x64)
-Building ubuntu26/20261214.36 for 35m
+Building ubuntu26/20261214.36 for 35m. This is try 2
 WAITING: ubuntu24/20261206.31 passed its test. To roll it out:
   kvm-runners image activate ubuntu24 20261206.31
 

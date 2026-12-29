@@ -240,13 +240,24 @@ impl Status {
 impl Updates {
     fn lines(&self, now: DateTime<Utc>) -> String {
         let mut text = String::new();
+        // A try counts from its start, so the one that's going on is in there too.
+        let in_progress = |failure: &&Failure| {
+            let doing = self.doing.as_ref();
+            doing.is_some_and(|doing| doing.image.as_ref() == Some(&failure.image))
+        };
         if let Some(doing) = &self.doing {
             let what = match (doing.activity, &doing.image) {
                 (Activity::Checking, _) => "Looking for new images".to_owned(),
                 (Activity::Building, image) => format!("Building {}", or_an_image(image)),
                 (Activity::Testing, image) => format!("Testing {}", or_an_image(image)),
             };
-            text += &format!("{what} for {}\n", age(doing.since, now));
+            text += &format!("{what} for {}", age(doing.since, now));
+            if let Some(tried) = self.failures.iter().find(in_progress)
+                && tried.tries > 1
+            {
+                text += &format!(". This is try {}", tried.tries);
+            }
+            text.push('\n');
         } else if let Some(next) = self.next_check {
             let last = self.last_check.map_or_else(
                 || "never".to_owned(),
@@ -266,7 +277,7 @@ impl Updates {
                 text += &format!("  {command}\n");
             }
         }
-        for failure in &self.failures {
+        for failure in self.failures.iter().filter(|failure| !in_progress(failure)) {
             if failure.tries == 0 {
                 text += &format!(
                     "SKIPPED: {}. The pools went back to an older image, so it isn't built again\n",
@@ -279,10 +290,13 @@ impl Updates {
             } else {
                 "It's tried again later"
             };
+            let times = match failure.tries {
+                1 => "once".to_owned(),
+                tries => format!("{tries} times"),
+            };
             text += &format!(
-                "FAILED: {} {} times, last {} ago. {next}\n",
+                "FAILED: {} {times}, last {} ago. {next}\n",
                 failure.image,
-                failure.tries,
                 age(failure.last_try, now)
             );
         }
@@ -443,6 +457,12 @@ mod tests {
             image: Some("ubuntu26/20261214.36".into()),
             since: now() - chrono::Duration::minutes(35),
         });
+        status.updates.failures = vec![Failure {
+            image: "ubuntu26/20261214.36".into(),
+            tries: 2,
+            last_try: now() - chrono::Duration::minutes(35),
+            given_up: false,
+        }];
         status.updates.ready = vec![ReadyImage {
             image: "ubuntu24/20261206.31".into(),
             approve: vec!["kvm-runners image activate ubuntu24 20261206.31".into()],
