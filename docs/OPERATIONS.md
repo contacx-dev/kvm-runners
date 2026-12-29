@@ -277,7 +277,7 @@ This compares the VM folders, libvirt's VMs and the runners on GitHub. It takes 
 sudo -u kvm-runners kvm-runners debug audit
 ```
 
-The service cleans up after itself, so normally nothing is left behind. If a VM breaks down during a job, GitHub takes about 10 minutes to give up on the job. Until then, the VM's folder and runner stay, and the command says so without counting them as left behind. To remove a VM with everything that belongs to it:
+The service cleans up after itself, so normally nothing is left behind. If a VM breaks down during a job, GitHub takes about 10 minutes to give up on the job. Until then, the VM's folder and runner stay, and the command says so without counting them as left behind. A VM that hangs, for example after a kernel panic, shows up as a VM without a runner. The service removes it after about 20 minutes. To remove a VM with everything that belongs to it:
 
 ```sh
 sudo -u kvm-runners kvm-runners debug destroy <name>
