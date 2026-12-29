@@ -59,7 +59,7 @@ Each change is a function in `src/builder/patch.rs` or a step in `assets/guest/f
 - **Read-ahead.** On Ubuntu 26.04 (kernel 7.0), the disk of a runner VM had `read_ahead_kb` at 8192, and on 24.04 (kernel 6.8) at 128. Upstream sets it to 128 because higher values made jobs run out of memory ([issue 13770](https://github.com/actions/runner-images/issues/13770)), but only for `sd*` and `nvme*` disks. `finalize.sh` adds a rule for `vd*`.
 - **`backport_fixes`** applies fixes that upstream made after the latest release of a line. Upstream's scripts install the newest version of many tools, so a release that worked when it came out can stop building later. This happened to `ubuntu24/20261129.29`: Kotlin 2.5.0 came out two days after it was published, with a second file that `install-kotlin.sh` matched. Unlike the other patches, a backport does nothing if it finds nothing to fix. Remove it once no line needs it.
 
-A hosted `ubuntu-24.04` runner was the reference for the last two points (checked on 2026-12-29).
+**Compared with a hosted runner.** The same job ran on a hosted `ubuntu-24.04` runner and on our `ubuntu24` image of the same release (checked on 2026-12-29). The user, its groups and home folder, `PATH`, the variables of the image, and the limit on open files match. What differs: newer versions of some tools, the services for Azure, the work folder (`~/actions-runner/_work` instead of `~/work`), and a few variables such as `RUNNER_ENVIRONMENT`.
 
 **GitHub's API limit.** Upstream's scripts call `api.github.com` about 30 times per build without a token. GitHub allows 60 such calls per hour for one public IP address. Several hosts behind one address that all build at the same time could run into that.
 
@@ -72,10 +72,12 @@ Minimal builds, including the download of the runner agent and, the first time, 
 
 A VM with 2 CPUs is online in GitHub about 20 seconds after it starts, on both hosts.
 
-Full builds. The peak is the most that the build's work folder held at one time.
+Full builds. The peak is the most that the build's work folder held at one time. The default of 100 for `build.min_free_disk_gb` (counted in GiB) leaves almost 40 GiB on top of the largest one, for what running VMs write in the meantime.
 
 | Host | Image | Build VM | Build time | Image | Peak |
 |---|---|---|---|---|---|
+| Core i5-6500T | `ubuntu24/20261129.29` | 4 CPUs, 12 GB | 1 h 22 min | 55.7 GiB | 61.0 GiB |
+| Core i5-6500T | `ubuntu26/20261214.36` | 4 CPUs, 12 GB | 1 h 14 min | 54.1 GiB | 55.5 GiB |
 | Raspberry Pi 5 | `ubuntu24-arm64/20261213.212` | 4 CPUs, 6 GB | 1 h 12 min | 34.2 GiB | 37.9 GiB |
 | Raspberry Pi 5 | `ubuntu26-arm64/20261213.214` | 4 CPUs, 6 GB | 1 h 17 min | 34.8 GiB | 36.1 GiB |
 
