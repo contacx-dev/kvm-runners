@@ -56,6 +56,7 @@ Each change is a function in `src/builder/patch.rs` or a step in `assets/guest/f
 - **The home folder** is filled from `/etc/skel` at the end of the build. Upstream installs cargo, rustup, nvm, the .NET tools and others there, because on Azure the user is created after the build. Upstream's own tests don't notice if they are missing from the home folder, because they look in `/etc/skel`.
 - **`/etc/environment`** gets `/home/runner` in place of `$HOME`, and `XDG_RUNTIME_DIR`. The user's systemd starts at boot. Upstream has scripts for the first and the last in `/opt/post-generation`, but they pick the last user in `/etc/passwd`, which isn't always `runner`.
 
+- **Read-ahead.** On Ubuntu 26.04 (kernel 7.0), the disk of a runner VM had `read_ahead_kb` at 8192, and on 24.04 (kernel 6.8) at 128. Upstream sets it to 128 because higher values made jobs run out of memory ([issue 13770](https://github.com/actions/runner-images/issues/13770)), but only for `sd*` and `nvme*` disks. `finalize.sh` adds a rule for `vd*`.
 - **`backport_fixes`** applies fixes that upstream made after the latest release of a line. Upstream's scripts install the newest version of many tools, so a release that worked when it came out can stop building later. This happened to `ubuntu24/20261129.29`: Kotlin 2.5.0 came out two days after it was published, with a second file that `install-kotlin.sh` matched. Unlike the other patches, a backport does nothing if it finds nothing to fix. Remove it once no line needs it.
 
 A hosted `ubuntu-24.04` runner was the reference for the last two points (checked on 2026-12-29).
@@ -70,6 +71,13 @@ Minimal builds, including the download of the runner agent and, the first time, 
 | Raspberry Pi 5, 4 CPUs | `ubuntu24-arm64` | 2 min 34 s | 2.6 GiB |
 
 A VM with 2 CPUs is online in GitHub about 20 seconds after it starts, on both hosts.
+
+Full builds. The peak is the most that the build's work folder held at one time.
+
+| Host | Image | Build VM | Build time | Image | Peak |
+|---|---|---|---|---|---|
+| Raspberry Pi 5 | `ubuntu24-arm64/20261213.212` | 4 CPUs, 6 GB | 1 h 12 min | 34.2 GiB | 37.9 GiB |
+| Raspberry Pi 5 | `ubuntu26-arm64/20261213.214` | 4 CPUs, 6 GB | 1 h 17 min | 34.8 GiB | 36.1 GiB |
 
 ## VMs and libvirt
 

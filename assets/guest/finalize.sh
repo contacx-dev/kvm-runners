@@ -52,6 +52,13 @@ for unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service;
   if systemctl cat "$unit" >/dev/null 2>&1; then systemctl disable "$unit"; fi
 done
 
+# Kernels since 6.17 read ahead by megabytes, which fills the page cache with
+# unused data. Upstream goes back to 128 kB, but only for sd* and nvme* disks,
+# and a runner VM has a virtio disk.
+# https://github.com/actions/runner-images/issues/13770
+echo 'ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="vd[a-z]", ATTR{queue/read_ahead_kb}="128"' \
+  >/etc/udev/rules.d/99-kvm-runners-readahead.rules
+
 # The build's access to this VM. The SSH connection that runs this stays open.
 # Its key went with the home folder.
 rm -f /etc/ssh/ssh_host_*
