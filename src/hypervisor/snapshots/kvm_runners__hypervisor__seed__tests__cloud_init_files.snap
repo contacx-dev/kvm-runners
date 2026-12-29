@@ -1,0 +1,26 @@
+---
+source: src/hypervisor/seed.rs
+expression: "format!(\"--- meta-data\\n{}--- user-data\\n{}\", meta_data(&spec.name),\nuser_data(&spec))"
+---
+--- meta-data
+{
+  "instance-id": "kvmr-bm01-kvm-0a1b2c3d",
+  "local-hostname": "kvmr-bm01-kvm-0a1b2c3d"
+}
+--- user-data
+#cloud-config
+{
+  "swap": {
+    "filename": "/swapfile",
+    "maxsize": "4G",
+    "size": "4G"
+  },
+  "users": [],
+  "write_files": [
+    {
+      "content": "dGhlLWppdC1jb25maWc=",
+      "path": "/run/kvm-runner/jitconfig",
+      "permissions": "0600"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+---
+source: src/hypervisor/network.rs
+expression: spec.xml().unwrap()
+---
+<network>
+  <name>kvm-runners</name>
+  <forward mode='nat'/>
+  <bridge name='kvmr0'/>
+  <ip address='10.211.0.1' netmask='255.255.252.0'>
+    <dhcp>
+      <range start='10.211.0.2' end='10.211.3.254'/>
+    </dhcp>
+  </ip>
+</network>

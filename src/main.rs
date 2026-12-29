@@ -23,6 +23,7 @@ mod scheduler;
 mod state;
 mod templates;
 mod upstream;
+mod vms;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -36,10 +37,11 @@ use tracing_subscriber::EnvFilter;
 
 use crate::arch::{HostArch, ImageLine};
 use crate::builder::Builder;
-use crate::config::{Config, Profile, UpstreamConfig};
+use crate::config::{Config, Profile, Report, UpstreamConfig};
 use crate::github::Client;
 use crate::hostcheck::HostFacts;
 use crate::images::ImageId;
+use crate::pool::execute::Executor;
 use crate::upstream::ImageVersion;
 
 const DEFAULT_CONFIG: &str = "/etc/kvm-runners/config.toml";
@@ -189,12 +191,28 @@ enum DebugCommand {
     },
     /// Delete a runner from GitHub
     DeleteRunner { id: u64 },
-    /// Start one VM outside the pools
-    Spawn,
-    /// Destroy a VM and everything that belongs to it
+    /// Start one VM outside the pools, and write its console.log until it ends.
+    /// Doesn't check that the host firewall rules are loaded
+    Spawn(SpawnArgs),
+    /// Destroy a VM, and delete its folder and its runner on GitHub
     Destroy { name: String },
     /// Compare VM folders, libvirt domains and GitHub runners
     Audit,
+}
+
+#[derive(Args)]
+struct SpawnArgs {
+    /// The pool to take the image line and the VM's size from. The first one if
+    /// left out
+    #[arg(long)]
+    pool: Option<String>,
+    /// The image, such as 20261129.29-minimal. The newest one if left out
+    #[arg(long)]
+    image: Option<String>,
+    /// Can be repeated. The VM takes a job that asks for these labels. The VM's
+    /// own name if left out
+    #[arg(long = "label", value_name = "LABEL")]
+    labels: Vec<String>,
 }
 
 #[tokio::main]
@@ -243,7 +261,9 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
         Command::Image(_) => not_built_yet("image", 6),
         Command::Pool(_) => not_built_yet("pool", 4),
         Command::Status { .. } => not_built_yet("status", 4),
-        Command::Firewall(_) => not_built_yet("firewall", 3),
+        Command::Firewall(FirewallCommand::Render { output }) => {
+            render_firewall(cli.config_path(), output.as_deref())
+        }
         Command::Debug(DebugCommand::Jit { name, labels, keep }) => {
             let config = Config::load(cli.config_path())?;
             debug::jit(&config, name, labels, keep.as_deref()).await?;
@@ -254,7 +274,18 @@ async fn run(cli: &Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Debug(DebugCommand::Audit) => not_built_yet("debug audit", 7),
-        Command::Debug(_) => not_built_yet("debug", 3),
+        Command::Debug(DebugCommand::Spawn(args)) => {
+            let config = load_valid_config(cli.config_path())?;
+            let executor = Executor::new(&config, HostArch::detect()?)?;
+            debug::spawn(&config, &executor, args).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Debug(DebugCommand::Destroy { name }) => {
+            let config = Config::load(cli.config_path())?;
+            let executor = Executor::new(&config, HostArch::detect()?)?;
+            debug::destroy(&executor, name).await?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -324,6 +355,36 @@ async fn upstream_latest(cli: &Cli, line: ImageLine) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Loads the config, and fails if anything in it is wrong for this host.
+/// Warnings go to stderr.
+fn load_valid_config(path: &Path) -> Result<Config> {
+    let config = Config::load(path)?;
+    let report = config.validate(HostArch::detect()?);
+    print_report(&report);
+    if !report.errors.is_empty() {
+        bail!("{} has errors", path.display());
+    }
+    Ok(config)
+}
+
+fn print_report(report: &Report) {
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for error in &report.errors {
+        eprintln!("error: {error}");
+    }
+}
+
+fn render_firewall(config: &Path, output: Option<&Path>) -> Result<ExitCode> {
+    let rules = firewall::render(&load_valid_config(config)?)?;
+    match output {
+        Some(file) => files::write_atomic(file, rules.as_bytes())?,
+        None => print!("{rules}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn validate_config(path: &Path, arch: Option<HostArch>, host: bool) -> Result<ExitCode> {
     let arch = match arch {
         Some(arch) => arch,
@@ -334,12 +395,7 @@ fn validate_config(path: &Path, arch: Option<HostArch>, host: bool) -> Result<Ex
     if host {
         report.merge(hostcheck::check(&config, &HostFacts::probe(&config, arch)));
     }
-    for warning in &report.warnings {
-        eprintln!("warning: {warning}");
-    }
-    for error in &report.errors {
-        eprintln!("error: {error}");
-    }
+    print_report(&report);
     if report.errors.is_empty() {
         println!("{} is valid for an {arch} host", path.display());
         Ok(ExitCode::SUCCESS)

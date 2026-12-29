@@ -1,0 +1,27 @@
+{% if dns_forwarders %}
+<network xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'>
+{% else %}
+<network>
+{% endif %}
+  <name>{{ name }}</name>
+  <forward mode='nat'/>
+  <bridge name='{{ bridge }}'/>
+{% if dns_forwarders %}
+  <dns>
+{% for forwarder in dns_forwarders %}
+    <forwarder addr='{{ forwarder }}'/>
+{% endfor %}
+  </dns>
+{% endif %}
+  <ip address='{{ gateway }}' netmask='{{ netmask }}'>
+    <dhcp>
+      <range start='{{ dhcp_start }}' end='{{ dhcp_end }}'/>
+    </dhcp>
+  </ip>
+{% if dns_forwarders %}
+  <!-- Without this, VMs can look up the names in the host's /etc/hosts. -->
+  <dnsmasq:options>
+    <dnsmasq:option value='no-hosts'/>
+  </dnsmasq:options>
+{% endif %}
+</network>

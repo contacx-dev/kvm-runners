@@ -516,3 +516,18 @@ fn counts_are_at_least_one() {
     );
     assert_error(|c| c.rollout.batch_size = 0, &["rollout.batch_size"]);
 }
+
+#[test]
+fn the_first_and_last_address_of_a_network() {
+    let ends = |s: &str| {
+        let cidr: Cidr = s.parse().unwrap();
+        (cidr.first().to_string(), cidr.last().to_string())
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(ends("10.211.1.9/22"), pair("10.211.0.0", "10.211.3.255"));
+    assert_eq!(ends("0.0.0.0/0"), pair("0.0.0.0", "255.255.255.255"));
+    assert_eq!(ends("192.0.2.7/32"), pair("192.0.2.7", "192.0.2.7"));
+    assert_eq!(ends("fd00::5/126"), pair("fd00::4", "fd00::7"));
+    assert_eq!(ends("::1/128"), pair("::1", "::1"));
+    assert_eq!(ends("fd00::/0").0, "::");
+}

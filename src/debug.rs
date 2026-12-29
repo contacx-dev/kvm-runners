@@ -3,11 +3,16 @@
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::SpawnArgs;
+use crate::arch::ImageLine;
 use crate::config::{Config, RunnerScope};
 use crate::github::{Client, Secret};
+use crate::images::{Catalog, ImageId};
+use crate::pool::execute::{Executor, NewVm};
 
 fn connect(config: &Config) -> Result<(Client, RunnerScope)> {
     let scope = config.github.scope().map_err(anyhow::Error::msg)?;
@@ -63,6 +68,101 @@ pub async fn delete_runner(config: &Config, id: u64) -> Result<()> {
     let (client, scope) = connect(config)?;
     client.delete_runner(&scope, id).await?;
     println!("runner {id} is deleted");
+    Ok(())
+}
+
+/// Starts a VM and stays until it ends, because this process writes its
+/// console.log. The VM's folder stays, so the log can be read.
+pub async fn spawn(config: &Config, executor: &Executor, args: &SpawnArgs) -> Result<()> {
+    let pool = match &args.pool {
+        Some(name) => config.pools.iter().find(|pool| &pool.name == name),
+        None => config.pools.first(),
+    }
+    .context("the config has no such pool")?;
+    let image = choose_image(
+        &executor.catalog,
+        pool.image.parse()?,
+        args.image.as_deref(),
+    )?;
+    // Without the prefix of the service's own VMs, the service leaves it alone.
+    let name = format!("debug-{}-{:08x}", config.host_id, rand::random::<u32>());
+    let labels = match args.labels.as_slice() {
+        [] => std::slice::from_ref(&name),
+        labels => labels,
+    };
+
+    executor.hypervisor.ensure_network().await?;
+    println!("starting {name} from {image}");
+    let record = executor
+        .spawn(NewVm {
+            name: name.clone(),
+            pool,
+            image,
+            labels,
+        })
+        .await?;
+    let console = executor.vms.folder(&name).console();
+    println!(
+        "  runner:  {} with labels {}",
+        record.runner_id,
+        labels.join(", ")
+    );
+    println!("  console: {}", console.display());
+    println!("  delete:  kvm-runners debug destroy {name}");
+    println!("waiting for the VM to end. Ctrl-C leaves it running, without a console log");
+    tokio::select! {
+        ended = wait_until_gone(executor, &name) => ended?,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            println!("{name} may still run");
+            return Ok(());
+        }
+    }
+    println!("{name} has ended. It printed:");
+    let log =
+        std::fs::read(&console).with_context(|| format!("can't read {}", console.display()))?;
+    for line in String::from_utf8_lossy(&log).lines() {
+        if let Some(at) = line.find("KVMR: ") {
+            println!("  {}", line[at..].trim_end());
+        }
+    }
+    Ok(())
+}
+
+async fn wait_until_gone(executor: &Executor, name: &str) -> Result<()> {
+    while !executor.hypervisor.list_domains(name).await?.is_empty() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
+}
+
+/// The image in the folder `wanted`, or the newest one of the line.
+pub fn choose_image(catalog: &Catalog, line: ImageLine, wanted: Option<&str>) -> Result<ImageId> {
+    let images = catalog.list(line)?;
+    let found = match wanted {
+        Some(folder) => images.iter().find(|(id, _)| id.folder() == folder),
+        None => images.last(),
+    };
+    match found {
+        Some((id, _)) => Ok(*id),
+        None => bail!(
+            "there is no image {line}{}. Build one with `kvm-runners build {line} --foreground`",
+            wanted
+                .map(|folder| format!("/{folder}"))
+                .unwrap_or_default()
+        ),
+    }
+}
+
+pub async fn destroy(executor: &Executor, name: &str) -> Result<()> {
+    let record = executor.vms.get(name)?;
+    if record.is_none() && executor.hypervisor.list_domains(name).await?.is_empty() {
+        bail!("there is no VM {name}");
+    }
+    executor
+        .remove(name, record.map(|record| record.runner_id))
+        .await?;
+    println!("{name} is gone");
     Ok(())
 }
 

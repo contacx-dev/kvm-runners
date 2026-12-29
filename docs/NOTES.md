@@ -20,6 +20,7 @@ Checked against github.com on 2026-12-29, with API version `2022-11-28`. Each ch
 - **After the job.** The runner removes itself. Reading it then gives a 404.
 - **First time online.** A runner that finds a job waiting can already be `online` and `busy` the first time it's seen online. Don't expect to see it online and idle first.
 - **Repos of a runner group.** For a group with the visibility `all`, the list of its repos is empty, even though every repo can use it. So the guard has to look at the visibility first.
+- **Public repos of an organization.** A GitHub App or a PAT that's limited to selected repos still sees all public repos of the organization in `/orgs/{org}/repos?type=public`. So the guard doesn't miss a public repo that the credential can't use.
 - **Workflow dispatch.** With `return_run_details`, the answer is a 200 that holds `workflow_run_id`.
 - **Runner checksums.** Release assets of `actions/runner` have a `digest`. The release text lists the same SHA-256.
 - **Release pages.** The `next` link of the releases list uses `/repositories/<id>/…` instead of `/repos/<owner>/<name>/…`, so follow the link as it is.
@@ -51,3 +52,21 @@ Minimal builds, including the download of the runner agent and, the first time, 
 | Raspberry Pi 5, 4 CPUs | `ubuntu24-arm64` | 2 min 34 s | 2.6 GiB |
 
 A VM with 2 CPUs is online in GitHub about 20 seconds after it starts, on both hosts.
+
+## VMs and libvirt
+
+Checked on 2026-12-29 with libvirt 12.0.0 on Ubuntu 26.04, on x64 (Core i5-6500T) and arm64 (Raspberry Pi 5), unless it says otherwise.
+
+- **`virt` crate.** We use 0.4.3. Version 0.5.0 needs exactly `libc` 0.2.183, which conflicts with tokio's. `Connect` in 0.4.3 doesn't close itself when dropped, so `libvirt.rs` wraps it in a type that does.
+- **Console.** Starting the domain paused, opening the console, then resuming it loses no output: on arm64, `console.log` starts with the first line of the UEFI firmware. The console of a VM can be read by one process only, so `attach_console` forces its way in: the reader of a killed service may still be registered.
+- **Console size.** `console.log` stops growing at 16 MiB. A job can print to the serial port without end, and would otherwise fill the host's disk.
+- **Nested KVM.** On x64, the domain disables both `vmx` and `svm`, whatever the host's CPU is. An Intel host accepts that. Not checked on an AMD host. With `kvm_intel`'s `nested=Y`, a guest has neither flag in `/proc/cpuinfo` and no `/dev/kvm`, and can't load `kvm_intel`. A guest on arm64 has no `/dev/kvm` either.
+- **NVRAM.** On arm64, the file is in the VM's folder and goes with it. Nothing is left in `/var/lib/libvirt/qemu/nvram`.
+- **AppArmor.** No denials for VMs with their disks, seed ISO and NVRAM under `/var/lib/kvm-runners`. Ubuntu's profile for the `who` command logs denials of its own at logins.
+- **DNS.** libvirt's dnsmasq config has `no-resolv`, `no-hosts` and one `server=` line for each forwarder.
+- **Firewall rules.** `nft -c` accepts the rendered rules with the defaults, with `allow` and `block_extra` entries that overlap the built-in ones, and with `internet_only = false`.
+- **File access.** A VM's folder has the mode 0711, so that QEMU's user can open the files in it. The overlay, the seed ISO (it holds the JIT config) and `console.log` have the mode 0600.
+- **Swap.** cloud-init creates the swap file from the `swap` key. In the guest, `swapon` shows all of `swap_gb`.
+- **Time.** `debug spawn` with a short job takes 42 s on x64 and 47 s on arm64, from the start of the command until the VM is gone.
+
+To run the tests with real VMs on a host that has a built image, use `KVMR_TEST_CONFIG=<config file> cargo test -- --ignored`.

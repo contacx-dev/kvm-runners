@@ -1,0 +1,56 @@
+<domain type='kvm'>
+  <name>{{ name }}</name>
+  <metadata>
+    <kvmr:vm xmlns:kvmr='urn:kvm-runners:1' pool='{{ pool }}' image='{{ image }}' runner_id='{{ runner_id }}'/>
+  </metadata>
+  <memory unit='MiB'>{{ memory_mb }}</memory>
+  <vcpu>{{ vcpus }}</vcpu>
+  <os>
+    <type arch='{{ arch }}' machine='{{ machine }}'>hvm</type>
+{% if uefi %}
+    <loader readonly='yes' type='pflash'>{{ uefi.code }}</loader>
+    <nvram template='{{ uefi.vars }}'>{{ nvram }}</nvram>
+{% endif %}
+    <boot dev='hd'/>
+  </os>
+  <features>
+{% for feature in features %}
+    <{{ feature }}/>
+{% endfor %}
+  </features>
+{% if hidden_cpu_features %}
+  <cpu mode='host-passthrough'>
+{% for feature in hidden_cpu_features %}
+    <feature policy='disable' name='{{ feature }}'/>
+{% endfor %}
+  </cpu>
+{% else %}
+  <cpu mode='host-passthrough'/>
+{% endif %}
+  <on_poweroff>destroy</on_poweroff>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>
+      <source file='{{ overlay }}'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <controller type='scsi' model='virtio-scsi'/>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='{{ seed }}'/>
+      <target dev='sda' bus='scsi'/>
+      <readonly/>
+    </disk>
+    <interface type='network'>
+      <source network='{{ network }}'/>
+      <model type='virtio'/>
+      <port isolated='yes'/>
+      <filterref filter='clean-traffic'/>
+    </interface>
+    <serial type='pty'/>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+  </devices>
+</domain>

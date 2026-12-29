@@ -1,0 +1,20 @@
+---
+source: src/firewall.rs
+expression: render(&config).unwrap()
+---
+# Limits what the VMs of kvm-runners can reach. Written by
+# `kvm-runners firewall render` from the service's config. Don't edit it.
+#
+# The first two lines replace only this table, so other rules stay in place.
+table inet kvm_runners
+delete table inet kvm_runners
+
+table inet kvm_runners {
+    # From a VM to the host itself, on any of its addresses
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "kvmr0" udp dport { 53, 67 } accept
+        iifname "kvmr0" tcp dport 53 accept
+        iifname "kvmr0" reject with icmpx admin-prohibited
+    }
+}

@@ -121,6 +121,12 @@ impl Client {
         Self::with_base(API, Auth::Anonymous)
     }
 
+    /// A client for a mock server.
+    #[cfg(test)]
+    pub fn for_tests(base: &str) -> Self {
+        Self::with_base(base, Auth::Anonymous).unwrap()
+    }
+
     fn with_base(base: &str, auth: Auth) -> Result<Self> {
         let mut headers = HeaderMap::new();
         headers.insert(

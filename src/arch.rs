@@ -5,7 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum HostArch {
@@ -21,13 +21,15 @@ impl HostArch {
     }
 
     fn from_machine(machine: &str) -> Result<Self> {
-        match machine {
-            "x86_64" => Ok(Self::X64),
-            "aarch64" => Ok(Self::Arm64),
-            other => bail!(
-                "this host's architecture is {other}, but kvm-runners supports only x86_64 and aarch64"
-            ),
-        }
+        [Self::X64, Self::Arm64]
+            .into_iter()
+            .find(|arch| arch.machine() == machine)
+            .with_context(|| {
+                format!(
+                    "this host's architecture is {machine}, but kvm-runners supports only x86_64 \
+                     and aarch64"
+                )
+            })
     }
 
     /// The image lines a host of this architecture can build and run (D19).
@@ -60,6 +62,33 @@ impl HostArch {
         }
     }
 
+    /// The name that the kernel, QEMU and libvirt use.
+    pub fn machine(self) -> &'static str {
+        match self {
+            Self::X64 => "x86_64",
+            Self::Arm64 => "aarch64",
+        }
+    }
+
+    /// The `<features>` of a libvirt domain. Without `acpi`, a guest's poweroff
+    /// doesn't end its domain.
+    pub fn domain_features(self) -> &'static [&'static str] {
+        match self {
+            Self::X64 => &["acpi", "apic"],
+            Self::Arm64 => &["acpi"],
+        }
+    }
+
+    /// CPU features to hide from guests, so that they can't use KVM themselves.
+    /// QEMU knows both names on every x64 CPU, so there's no need to find out
+    /// which one the host has. arm64 guests only get KVM if asked for.
+    pub fn nested_kvm_features(self) -> &'static [&'static str] {
+        match self {
+            Self::X64 => &["vmx", "svm"],
+            Self::Arm64 => &[],
+        }
+    }
+
     /// The UEFI firmware that guests boot with. x64 guests boot with SeaBIOS,
     /// which QEMU brings along.
     pub fn uefi(self) -> Option<Uefi> {
@@ -84,7 +113,7 @@ impl HostArch {
 }
 
 /// Firmware files on the host.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct Uefi {
     pub code: &'static str,
     /// The template for a guest's own variables.

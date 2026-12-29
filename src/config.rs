@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::LazyLock;
@@ -418,6 +418,33 @@ pub struct Cidr {
     pub prefix: u8,
 }
 
+impl Cidr {
+    /// The first address, which is the network's own.
+    pub fn first(&self) -> IpAddr {
+        match self.addr {
+            IpAddr::V4(addr) => Ipv4Addr::from_bits(addr.to_bits() & !self.v4_hosts()).into(),
+            IpAddr::V6(addr) => Ipv6Addr::from_bits(addr.to_bits() & !self.v6_hosts()).into(),
+        }
+    }
+
+    /// The last address. In an IPv4 network, it's the broadcast address.
+    pub fn last(&self) -> IpAddr {
+        match self.addr {
+            IpAddr::V4(addr) => Ipv4Addr::from_bits(addr.to_bits() | self.v4_hosts()).into(),
+            IpAddr::V6(addr) => Ipv6Addr::from_bits(addr.to_bits() | self.v6_hosts()).into(),
+        }
+    }
+
+    /// The bits that differ between the addresses of the network.
+    fn v4_hosts(&self) -> u32 {
+        u32::MAX.checked_shr(self.prefix.into()).unwrap_or(0)
+    }
+
+    fn v6_hosts(&self) -> u128 {
+        u128::MAX.checked_shr(self.prefix.into()).unwrap_or(0)
+    }
+}
+
 impl FromStr for Cidr {
     type Err = String;
 
@@ -615,6 +642,10 @@ impl Config {
             Ok(cidr) if cidr.addr.is_ipv6() => {
                 report.error("libvirt.network_cidr is an IPv6 network. The VM network is IPv4 only")
             }
+            Ok(cidr) if cidr.prefix > 29 => report.error(format!(
+                "libvirt.network_cidr is {cidr}, which has too few addresses. Use a /29 or larger, \
+                 such as \"10.211.0.0/22\""
+            )),
             Ok(_) => {}
             Err(e) => report.error(format!("libvirt.network_cidr: {e}")),
         }

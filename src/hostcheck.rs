@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::arch::HostArch;
 use crate::config::{Config, Report};
+use crate::hypervisor::libvirt;
 
 #[derive(Debug, Clone)]
 pub struct HostFacts {
@@ -16,8 +17,8 @@ pub struct HostFacts {
     /// Why `/dev/kvm` can't be opened, if it can't.
     pub kvm_error: Option<String>,
     pub uplink_exists: bool,
-    /// From libvirt. `None` until the hypervisor layer provides it (Phase 3).
-    pub capacity: Option<Capacity>,
+    /// From libvirt, or why the connection to it doesn't work.
+    pub capacity: Result<Capacity, String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -61,7 +62,7 @@ impl HostFacts {
                 .err()
                 .map(|e| e.to_string()),
             uplink_exists,
-            capacity: None,
+            capacity: libvirt::capacity(&config.libvirt.uri).map_err(|e| format!("{e:#}")),
         }
     }
 }
@@ -106,8 +107,11 @@ pub fn check(config: &Config, facts: &HostFacts) -> Report {
              no internet. List the interfaces with `ip -br link`"
         ));
     }
-    if let Some(capacity) = facts.capacity {
-        check_capacity(config, capacity, &mut report);
+    match &facts.capacity {
+        Ok(capacity) => check_capacity(config, *capacity, &mut report),
+        Err(e) => report.error(format!(
+            "{e}. Install libvirt-daemon-system, and add this user to the libvirt group"
+        )),
     }
     report
 }
@@ -151,7 +155,7 @@ mod tests {
             missing_firmware: Vec::new(),
             kvm_error: None,
             uplink_exists: true,
-            capacity: Some(Capacity {
+            capacity: Ok(Capacity {
                 cpus: 24,
                 memory_mb: 81920,
             }),
@@ -199,7 +203,7 @@ mod tests {
     #[test]
     fn overcommitting_is_a_warning() {
         let facts = HostFacts {
-            capacity: Some(Capacity {
+            capacity: Ok(Capacity {
                 cpus: 23,
                 memory_mb: 81919,
             }),

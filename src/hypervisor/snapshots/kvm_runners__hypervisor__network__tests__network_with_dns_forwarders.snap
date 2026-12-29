@@ -1,0 +1,22 @@
+---
+source: src/hypervisor/network.rs
+expression: "spec(|_| {}).xml().unwrap()"
+---
+<network xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'>
+  <name>kvm-runners</name>
+  <forward mode='nat'/>
+  <bridge name='kvmr0'/>
+  <dns>
+    <forwarder addr='1.1.1.1'/>
+    <forwarder addr='8.8.8.8'/>
+  </dns>
+  <ip address='10.211.0.1' netmask='255.255.252.0'>
+    <dhcp>
+      <range start='10.211.0.2' end='10.211.3.254'/>
+    </dhcp>
+  </ip>
+  <!-- Without this, VMs can look up the names in the host's /etc/hosts. -->
+  <dnsmasq:options>
+    <dnsmasq:option value='no-hosts'/>
+  </dnsmasq:options>
+</network>

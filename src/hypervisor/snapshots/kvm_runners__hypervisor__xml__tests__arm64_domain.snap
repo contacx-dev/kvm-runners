@@ -1,0 +1,48 @@
+---
+source: src/hypervisor/xml.rs
+expression: "domain(&spec, HostArch::Arm64, \"kvm-runners\").unwrap()"
+---
+<domain type='kvm'>
+  <name>kvmr-bm01-kvm-0a1b2c3d</name>
+  <metadata>
+    <kvmr:vm xmlns:kvmr='urn:kvm-runners:1' pool='kvm' image='ubuntu24-arm64&#x2f;20261213.212' runner_id='42'/>
+  </metadata>
+  <memory unit='MiB'>16384</memory>
+  <vcpu>4</vcpu>
+  <os>
+    <type arch='aarch64' machine='virt'>hvm</type>
+    <loader readonly='yes' type='pflash'>&#x2f;usr&#x2f;share&#x2f;AAVMF&#x2f;AAVMF_CODE.fd</loader>
+    <nvram template='&#x2f;usr&#x2f;share&#x2f;AAVMF&#x2f;AAVMF_VARS.fd'>&#x2f;var&#x2f;lib&#x2f;kvm-runners&#x2f;vms&#x2f;kvmr-bm01-kvm-0a1b2c3d&#x2f;nvram.fd</nvram>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+  </features>
+  <cpu mode='host-passthrough'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>
+      <source file='&#x2f;var&#x2f;lib&#x2f;kvm-runners&#x2f;vms&#x2f;kvmr-bm01-kvm-0a1b2c3d&#x2f;overlay.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <controller type='scsi' model='virtio-scsi'/>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='&#x2f;var&#x2f;lib&#x2f;kvm-runners&#x2f;vms&#x2f;kvmr-bm01-kvm-0a1b2c3d&#x2f;seed.iso'/>
+      <target dev='sda' bus='scsi'/>
+      <readonly/>
+    </disk>
+    <interface type='network'>
+      <source network='kvm-runners'/>
+      <model type='virtio'/>
+      <port isolated='yes'/>
+      <filterref filter='clean-traffic'/>
+    </interface>
+    <serial type='pty'/>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+  </devices>
+</domain>

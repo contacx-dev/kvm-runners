@@ -1,0 +1,48 @@
+---
+source: src/firewall.rs
+expression: render(&example()).unwrap()
+---
+# Limits what the VMs of kvm-runners can reach. Written by
+# `kvm-runners firewall render` from the service's config. Don't edit it.
+#
+# The first two lines replace only this table, so other rules stay in place.
+table inet kvm_runners
+delete table inet kvm_runners
+
+table inet kvm_runners {
+    # egress.allow
+    set allow_v4 {
+        type ipv4_addr; flags interval; auto-merge
+    }
+    set allow_v6 {
+        type ipv6_addr; flags interval; auto-merge
+    }
+
+    # Addresses that aren't on the internet, and egress.block_extra
+    set no_go_v4 {
+        type ipv4_addr; flags interval; auto-merge
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+    }
+    set no_go_v6 {
+        type ipv6_addr; flags interval; auto-merge
+        elements = { ::1/128, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }
+    }
+
+    # From a VM to anywhere the host routes to
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        iifname "kvmr0" ip daddr @allow_v4 accept
+        iifname "kvmr0" ip6 daddr @allow_v6 accept
+        iifname "kvmr0" oifname != "eno1" reject with icmpx admin-prohibited
+        iifname "kvmr0" ip daddr @no_go_v4 reject with icmpx admin-prohibited
+        iifname "kvmr0" ip6 daddr @no_go_v6 reject with icmpx admin-prohibited
+    }
+
+    # From a VM to the host itself, on any of its addresses
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "kvmr0" udp dport { 53, 67 } accept
+        iifname "kvmr0" tcp dport 53 accept
+        iifname "kvmr0" reject with icmpx admin-prohibited
+    }
+}
