@@ -36,8 +36,8 @@ memory_mb            = 16384
 timeout              = "6h"
 min_free_disk_gb     = 100              # checked before each build. An image can take up to 85 GiB
 keep_images          = 2                # the active image and one to roll back to
-max_attempts_per_tag = 3
-retry_after          = "24h"
+max_attempts_per_tag = 3                # for each upstream release: tries to build and test it
+retry_after          = "24h"            # after a failed try
 packer_bin           = "packer"
 runner_version       = "latest"         # or a fixed version of the runner agent, such as "2.339.1"
 profile              = "full"           # "minimal" skips the upstream tools. For development only
@@ -81,10 +81,12 @@ crashloop_threshold = 5                 # stop starting VMs after this many in a
 
 [rollout]
 batch_size     = 2                      # how many idle VMs of a pool to replace at once
-canary_timeout = "10m"
+canary_timeout = "10m"                  # for the runner of the test VM to come online, and again for the
+                                        #   canary workflow to finish
 auto_rollback  = true
 auto_promote   = true                   # false: a tested image waits for `kvm-runners image activate`
-# A workflow that has to pass on a new image before the image goes live
+# A workflow that has to pass on a new image before the image goes live. It needs
+# the input runner_label, and a job with `runs-on: ${{ inputs.runner_label }}`
 # canary_workflow = { repo = "my-org/runner-canary", workflow = "canary.yml", ref = "main" }
 
 [control]

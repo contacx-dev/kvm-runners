@@ -114,39 +114,30 @@ fn delete_old_images(
         return Ok(());
     }
     let with_vms = images_with_vms(executor)?;
-    let in_use = InUse::new(config, &state.get());
-    let candidates = deletable(&images, |image| {
-        in_use.contains(image) || with_vms.contains(image)
-    });
-    if candidates.is_empty() {
-        return Ok(());
-    }
     // `vm.json` says it already. But without its image, a disk is lost.
     let backing_files = backing_files(executor.vms.root())?;
-    for image in candidates.into_iter().take(too_many) {
-        if backing_files.contains(&executor.catalog.disk(&image)) {
-            warn!(%image, "not deleting the image, because the disk of a VM is based on it");
-            continue;
-        }
-        // Nobody can activate it while the state is locked.
-        let deleted = state.update(|state| {
-            let in_use = InUse::new(config, state);
-            if in_use.contains(&image) {
-                return Ok(false);
+    // Nobody can activate an image while the state is locked.
+    state.update(|state| {
+        let in_use = InUse::new(config, state);
+        let candidates = deletable(&images, |image| {
+            in_use.contains(image)
+                || with_vms.contains(image)
+                || backing_files.contains(&executor.catalog.disk(image))
+        });
+        for image in candidates.into_iter().take(too_many) {
+            if let Err(e) = executor.catalog.remove(&image) {
+                warn!("{e:#}");
+                continue;
             }
+            info!(%image, "deleted an old image");
             if in_use.newest_active(line) < Some(image.version) {
                 // Someone went back to an older image. Without this, the next
                 // check would build this one again.
                 state.give_up(&image, Utc::now());
             }
-            executor.catalog.remove(&image)?;
-            Ok(true)
-        })?;
-        if deleted {
-            info!(%image, "deleted an old image");
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The images of all VMs with a folder, including those that end just now and

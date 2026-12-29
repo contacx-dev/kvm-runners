@@ -384,7 +384,8 @@ async fn an_update_waits_while_something_is_in_the_way() {
 
 #[tokio::test]
 async fn a_public_repo_ends_a_running_test() {
-    let mut updates = Updates::new().await;
+    let limit = Duration::from_secs(20);
+    let mut updates = Updates::with(|config| config.rollout.canary_timeout = limit).await;
     updates.setup.github.come_online_at_once("nothing");
     let guard = updates.setup.guard.clone();
     let hypervisor = updates.setup.hypervisor.clone();
@@ -427,6 +428,71 @@ async fn an_image_that_was_rolled_back_is_not_built_again() {
     updates.check_now().await.unwrap();
     assert_eq!(updates.builds(), 1);
     assert_eq!(updates.active(), Some(image(OLD)));
+}
+
+#[tokio::test]
+async fn an_image_stays_as_long_as_a_vm_uses_it() {
+    let mut updates = Updates::new().await;
+    // One of `kvm-runners debug spawn`.
+    let record = VmRecord {
+        name: "debug-bm01-0a1b2c3d".into(),
+        pool: "ubuntu24".into(),
+        image: image(OLD),
+        runner_id: 99,
+        created_at: Utc::now(),
+    };
+    updates.setup.executor.vms.create(&record).unwrap();
+    updates.check().await;
+    assert_eq!(updates.setup.sent(), ["promoted"]);
+    updates.tidy().await;
+    assert_eq!(updates.status(OLD), Some(Status::Active));
+
+    // One whose vm.json is lost.
+    let lost = updates.setup.dir.path().join("vms/lost");
+    std::fs::create_dir(&lost).unwrap();
+    let base = updates.setup.executor.catalog.disk(&image(OLD));
+    let mut create = std::process::Command::new("qemu-img");
+    create.args(["create", "-q", "-u", "-f", "qcow2", "-F", "qcow2", "-b"]);
+    create.arg(&base).arg(lost.join("overlay.qcow2")).arg("1M");
+    crate::files::run(&mut create).unwrap();
+    updates.setup.executor.vms.remove(&record.name).unwrap();
+    updates.tidy().await;
+    assert_eq!(updates.status(OLD), Some(Status::Retired));
+
+    std::fs::remove_dir_all(lost).unwrap();
+    updates.tidy().await;
+    assert_eq!(updates.status(OLD), None);
+}
+
+#[tokio::test]
+async fn a_failure_that_no_longer_matters_makes_no_check_due() {
+    let mut updates = Updates::new().await;
+    updates.setup.hypervisor.break_guests();
+    updates.check().await;
+    // Someone activates the image all the same. The time for the retry comes.
+    let activate = |pool: &mut crate::state::PoolState| pool.activate(image(LATEST));
+    updates
+        .setup
+        .state
+        .update_pool("ubuntu24", activate)
+        .unwrap();
+    updates.days_pass(2);
+    let soon = Utc::now() + chrono::Duration::minutes(1);
+    assert!(updates.scheduler.due(Utc::now()).unwrap() <= soon);
+    updates.check().await;
+    assert!(updates.setup.state.get().failures.is_empty());
+}
+
+#[tokio::test]
+async fn checks_never_follow_each_other_at_once() {
+    let mut updates = Updates::with(|config| {
+        config.upstream.check_schedule = "* * * * *".into();
+    })
+    .await;
+    let started = Utc::now();
+    updates.scheduler.check(None, started).await;
+    let due = updates.scheduler.due(Utc::now()).unwrap();
+    assert!(due >= started + chrono::Duration::minutes(1));
 }
 
 #[tokio::test]

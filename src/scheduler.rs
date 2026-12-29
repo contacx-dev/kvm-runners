@@ -156,7 +156,7 @@ impl Scheduler {
         }
     }
 
-    fn due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub(crate) fn due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let next = || {
             self.schedule
                 .next_check(&self.state.get(), &self.config, now)
