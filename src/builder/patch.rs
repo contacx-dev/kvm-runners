@@ -1,7 +1,47 @@
 //! Patches the upstream templates. Every patch asserts what it expects to find,
 //! and fails with the file's name if it finds something else.
 
-use anyhow::{Result, bail};
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+/// A fix that upstream has made since a release that is still the latest one of
+/// its line. Without it, that release can't be built any more, because its
+/// scripts look for the newest version of a tool.
+struct Backport {
+    /// In upstream's folder for Ubuntu images.
+    file: &'static str,
+    from: &'static str,
+    to: &'static str,
+}
+
+const BACKPORTS: [Backport; 1] = [
+    // Kotlin 2.5.0 has a second file that the old filter matches. Fixed upstream
+    // in ubuntu24-arm64/20261213.212 and ubuntu26/20261214.36.
+    Backport {
+        file: "scripts/build/install-kotlin.sh",
+        from: r#""contains(\"kotlin-compiler\") and endswith(\".zip\")""#,
+        to: r#""test(\"/kotlin-compiler-[0-9][0-9.]*zip$\")""#,
+    },
+];
+
+/// Applies the backports that this release still needs. Unlike the other
+/// patches, one that finds nothing to replace is no error.
+pub(super) fn backport_fixes(upstream: &Path) -> Result<()> {
+    for fix in &BACKPORTS {
+        let path = upstream.join(fix.file);
+        let Ok(script) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if script.contains(fix.from) {
+            tracing::info!(file = fix.file, "applying a later fix from upstream");
+            fs::write(&path, script.replace(fix.from, fix.to))
+                .with_context(|| format!("can't write {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
 
 /// Takes the place of the line that names upstream's Azure source. Packer
 /// connects as soon as SSH is up. Without the wait, cloud-init could still
@@ -157,6 +197,33 @@ mod tests {
             assert!(removed[0].contains("source.azure-arm.image"), "{line}");
             assert!(patched.ends_with("  }\n\n  # ours\n}\n"), "{line}");
         }
+    }
+
+    #[test]
+    fn only_old_scripts_get_the_fixes() {
+        let dir = tempfile::tempdir().unwrap();
+        // A release without the script at all
+        backport_fixes(dir.path()).unwrap();
+
+        let script = dir.path().join(BACKPORTS[0].file);
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        let old = include_str!(
+            "../../tests/fixtures/runner-images/ubuntu24/20261129.29/install-kotlin.sh"
+        );
+        fs::write(&script, old).unwrap();
+        backport_fixes(dir.path()).unwrap();
+        let fixed = fs::read_to_string(&script).unwrap();
+        let (added, removed) = changes(old, &fixed);
+        assert_eq!((added.len(), removed.len()), (1, 1));
+
+        let new = include_str!(
+            "../../tests/fixtures/runner-images/ubuntu24-arm64/20261213.212/install-kotlin.sh"
+        );
+        // The fix is upstream's own.
+        assert!(added[0].contains(BACKPORTS[0].to) && new.contains(BACKPORTS[0].to));
+        fs::write(&script, new).unwrap();
+        backport_fixes(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&script).unwrap(), new);
     }
 
     #[test]

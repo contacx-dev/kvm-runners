@@ -206,8 +206,9 @@ impl Builder<'_> {
         match id.profile {
             Profile::Minimal => assets::write_minimal_templates(&templates, self.arch, &vars)?,
             Profile::Full => {
-                let upstream = work.join(UPSTREAM_FOLDER).join("templates");
-                assets::write_full_templates(&templates, &upstream, line, &vars)?
+                let upstream = work.join(UPSTREAM_FOLDER);
+                patch::backport_fixes(&upstream)?;
+                assets::write_full_templates(&templates, &upstream.join("templates"), line, &vars)?
             }
         }
         Ok(Prepared {
