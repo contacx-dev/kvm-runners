@@ -44,6 +44,21 @@ Checked on 2026-12-29 with Packer 1.16.3, the qemu plugin 1.1.8 and QEMU 10.2.1.
 - **arm64 interrupt controller.** QEMU needs no `gic-version` option for a build VM on a Raspberry Pi 5, which has a GICv2. Not checked on a host with a GICv3 yet.
 - **Minimal profile.** It uses no upstream files, so it doesn't download the upstream source. It still records the release's tag and commit.
 
+### What the full profile changes in the upstream files
+
+Each change is a function in `src/builder/patch.rs` or a step in `assets/guest/finalize.sh`. The tests run the patches on real upstream files in `tests/fixtures/runner-images`. If upstream changes a line that a patch looks for, the build stops at once with an error that names the file.
+
+- **`use_qemu_source`** builds from our QEMU source instead of the Azure one. It also adds a first step that waits for cloud-init. Packer connects as soon as SSH is up, and cloud-init could otherwise rewrite the apt sources after upstream's scripts have changed them.
+- **`skip_deprovision_without_agent`** runs `waagent` only if it's installed. The arm64 files call it without a check, and a KVM guest doesn't have it. The x64 files already check.
+- **`append_provisioners`** adds the runner agent and its unit as the last step.
+- **The build VM's disk is `sda`** (`disk_interface = "virtio-scsi"`), because `System.Tests.ps1` fails if there's no `sd*` or `nvme*` disk. The VMs of the pools use virtio-blk, so their disk is `vda`.
+- **The home folder** is filled from `/etc/skel` at the end of the build. Upstream installs cargo, rustup, nvm, the .NET tools and others there, because on Azure the user is created after the build. Upstream's own tests don't notice if they are missing from the home folder, because they look in `/etc/skel`.
+- **`/etc/environment`** gets `/home/runner` in place of `$HOME`, and `XDG_RUNTIME_DIR`. The user's systemd starts at boot. Upstream has scripts for the first and the last in `/opt/post-generation`, but they pick the last user in `/etc/passwd`, which isn't always `runner`.
+
+A hosted `ubuntu-24.04` runner was the reference for the last two points (checked on 2026-12-29).
+
+**GitHub's API limit.** Upstream's scripts call `api.github.com` about 30 times per build without a token. GitHub allows 60 such calls per hour for one public IP address. Several hosts behind one address that all build at the same time could run into that.
+
 Minimal builds, including the download of the runner agent and, the first time, of the Ubuntu cloud image:
 
 | Host | Image | Build time | Disk space |

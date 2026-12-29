@@ -189,6 +189,27 @@ impl ImageLine {
         )
     }
 
+    /// Upstream's build file for this line, in its `templates` folder.
+    pub fn build_file(self) -> &'static str {
+        match self {
+            Self::Ubuntu24 => "build.ubuntu-24_04.pkr.hcl",
+            Self::Ubuntu26 => "build.ubuntu-26_04.pkr.hcl",
+            Self::Ubuntu24Arm64 => "build.ubuntu-24_04-arm64.pkr.hcl",
+            Self::Ubuntu26Arm64 => "build.ubuntu-26_04-arm64.pkr.hcl",
+        }
+    }
+
+    /// The list of installed software that a build writes, above the
+    /// `templates` folder.
+    pub fn software_report(self) -> &'static str {
+        match self {
+            Self::Ubuntu24 => "Ubuntu2404-Readme.md",
+            Self::Ubuntu26 => "Ubuntu2604-Readme.md",
+            Self::Ubuntu24Arm64 => "Ubuntu2404-Arm64-Readme.md",
+            Self::Ubuntu26Arm64 => "Ubuntu2604-Arm64-Readme.md",
+        }
+    }
+
     /// The line for the same Ubuntu release on the other architecture.
     pub fn counterpart(self) -> Self {
         match self {

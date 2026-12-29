@@ -7,6 +7,22 @@ export DEBIAN_FRONTEND=noninteractive
 files=/tmp/kvm-runners
 agent=/home/runner/actions-runner
 
+# Upstream installs the user's own tools, such as cargo and nvm, into /etc/skel,
+# because on Azure the user is created after the build. So start the home folder
+# again from there. This also removes what the build left in it.
+find /home/runner -mindepth 1 -delete
+cp -a /etc/skel/. /home/runner/
+chown -Rh runner:runner /home/runner
+chmod 0750 /home/runner
+
+# Upstream leaves these steps to whoever uses the image, in /opt/post-generation:
+# put the home folder into /etc/environment, which can't expand variables, and
+# start the user's systemd at boot.
+sed -i 's|\$HOME|/home/runner|g' /etc/environment
+grep -q '^XDG_RUNTIME_DIR=' /etc/environment ||
+  echo "XDG_RUNTIME_DIR=/run/user/$(id -u runner)" >>/etc/environment
+loginctl enable-linger runner
+
 # The runner agent
 install -d -o runner -g runner "$agent"
 runuser -u runner -- tar -xzf "$files/actions-runner.tar.gz" -C "$agent"
@@ -31,10 +47,14 @@ systemctl enable runner-bootstrap.service
 systemd-analyze verify --recursive-errors=no /etc/systemd/system/runner-bootstrap.service
 
 # A VM lives for one job, so updates in the background only cost time.
-systemctl disable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+for unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service; do
+  # Upstream has removed the last one already.
+  if systemctl cat "$unit" >/dev/null 2>&1; then systemctl disable "$unit"; fi
+done
 
 # The build's access to this VM. The SSH connection that runs this stays open.
-rm -f /home/runner/.ssh/authorized_keys /etc/ssh/ssh_host_*
+# Its key went with the home folder.
+rm -f /etc/ssh/ssh_host_*
 passwd -l runner
 
 # The next boot is a new machine.

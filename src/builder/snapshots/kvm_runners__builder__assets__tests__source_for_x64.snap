@@ -26,7 +26,9 @@ source "qemu" "image" {
   iso_checksum       = var.kvm_base_image_checksum
   disk_size          = "${local.os_disk_size_gb}G"
   format             = "qcow2"
-  disk_interface     = "virtio"
+  # The disk is sda, as on Azure: one of upstream's tests needs an sd* or nvme*
+  # disk. The VMs of the pools use virtio-blk, which the image supports too.
+  disk_interface     = "virtio-scsi"
   disk_discard       = "unmap"
   disk_detect_zeroes = "unmap"
   # Compressed clusters would slow down every VM's reads. Compaction would write

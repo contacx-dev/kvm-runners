@@ -25,6 +25,9 @@ use crate::images::{Catalog, ImageId, ImageMeta, Status};
 use assets::PackerVars;
 use packer::Packer;
 
+/// Upstream's folder for Ubuntu images, inside the work folder.
+const UPSTREAM_FOLDER: &str = "src/images/ubuntu";
+
 pub struct Builder<'a> {
     pub config: &'a Config,
     pub client: &'a Client,
@@ -128,6 +131,20 @@ impl Builder<'_> {
             .tag_commit(&self.config.upstream.repo, &id.version.to_string())
             .await?;
 
+        if id.profile == Profile::Full {
+            tracing::info!("downloading the upstream source");
+            let tarball = work.join("src.tar.gz");
+            self.client
+                .download_tarball(
+                    &self.config.upstream.repo,
+                    &id.version.to_string(),
+                    &tarball,
+                )
+                .await?;
+            let src = work.join("src");
+            tokio::task::spawn_blocking(move || fetch::extract_tarball(&tarball, &src)).await??;
+        }
+
         let release = self
             .client
             .runner_release(&self.config.build.runner_version)
@@ -170,8 +187,8 @@ impl Builder<'_> {
         let seed = work.join("seed");
         assets::write_seed(&seed, public_key.trim())?;
 
-        // Upstream's templates expect to sit two folders below the images folder.
-        let templates = work.join("src/images/ubuntu/templates-kvm");
+        // Upstream's templates expect to sit in a folder next to its scripts.
+        let templates = work.join(UPSTREAM_FOLDER).join("templates-kvm");
         let output = work.join("output");
         let vars = PackerVars {
             image_os: line.as_str(),
@@ -188,7 +205,10 @@ impl Builder<'_> {
         };
         match id.profile {
             Profile::Minimal => assets::write_minimal_templates(&templates, self.arch, &vars)?,
-            Profile::Full => bail!("the full profile is not implemented yet"),
+            Profile::Full => {
+                let upstream = work.join(UPSTREAM_FOLDER).join("templates");
+                assets::write_full_templates(&templates, &upstream, line, &vars)?
+            }
         }
         Ok(Prepared {
             templates,
@@ -243,6 +263,16 @@ impl Builder<'_> {
             .context("Packer left no disk image")?;
         fs::rename(work.join("build.log"), staged.join("build.log"))
             .context("Packer left no log")?;
+        if id.profile == Profile::Full {
+            let upstream = work.join(UPSTREAM_FOLDER);
+            for (from, to) in [
+                (id.version.line.software_report(), "software-report.md"),
+                ("software-report.json", "software-report.json"),
+            ] {
+                fs::rename(upstream.join(from), staged.join(to))
+                    .with_context(|| format!("the build left no {from}"))?;
+            }
+        }
         tracing::info!("checking the disk image");
         let sealed = tokio::task::spawn_blocking(move || finalize::seal_disk(&disk)).await??;
         let meta = ImageMeta {
