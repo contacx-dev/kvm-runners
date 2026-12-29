@@ -91,7 +91,7 @@ Checked on 2026-12-29 with libvirt 12.0.0 on Ubuntu 26.04, on x64 (Core i5-6500T
 - **Nested KVM.** On x64, the domain disables both `vmx` and `svm`, whatever the host's CPU is. An Intel host accepts that. Not checked on an AMD host. With `kvm_intel`'s `nested=Y`, a guest has neither flag in `/proc/cpuinfo` and no `/dev/kvm`, and can't load `kvm_intel`. A guest on arm64 has no `/dev/kvm` either.
 - **NVRAM.** On arm64, the file is in the VM's folder and goes with it. Nothing is left in `/var/lib/libvirt/qemu/nvram`.
 - **AppArmor.** No denials for VMs with their disks, seed ISO and NVRAM under `/var/lib/kvm-runners`. Ubuntu's profile for the `who` command logs denials of its own at logins.
-- **Limits of the systemd unit.** Image builds work under all limits of the hardened unit, including `ProtectSystem=strict`, `DevicePolicy=closed` and the filter for system calls (checked on arm64). `systemd-analyze security` gives it 1.8.
+- **Limits of the systemd unit.** Image builds work under all limits of the hardened unit, including `ProtectSystem=strict`, `DevicePolicy=closed` and the filter for system calls (checked on both hosts). `systemd-analyze security` gives it 1.8.
 - **DNS.** libvirt's dnsmasq config has `no-resolv`, `no-hosts` and one `server=` line for each forwarder.
 - **Firewall rules.** `nft -c` accepts the rendered rules with the defaults, with `allow` and `block_extra` entries that overlap the built-in ones, and with `internet_only = false`.
 - **File access.** A VM's folder has the mode 0711, so that QEMU's user can open the files in it. The overlay, the seed ISO (it holds the JIT config) and `console.log` have the mode 0600.
