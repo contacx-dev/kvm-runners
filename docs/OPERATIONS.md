@@ -316,12 +316,15 @@ Install the new `.deb` as in [INSTALL.md](INSTALL.md#2-install-the-packages). Th
 2. Remove the package, the network, the firewall rules and the data:
 
    ```sh
-   sudo apt-get remove kvm-runners
+   sudo apt-get purge -y kvm-runners
    sudo virsh net-destroy kvm-runners
    sudo virsh net-undefine kvm-runners
    sudo nft delete table inet kvm_runners
    sudo rm -r /var/lib/kvm-runners /etc/kvm-runners
    sudo userdel kvm-runners
+   sudo groupdel kvm-runners
    ```
+
+   With another `data_dir`, delete that folder and `/etc/systemd/system/kvm-runners.service.d` too. Packer, QEMU and libvirt stay installed.
 
 3. Delete the GitHub App or the token.

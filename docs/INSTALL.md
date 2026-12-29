@@ -179,6 +179,8 @@ kvm-runners status
 journalctl -fu kvm-runners
 ```
 
+If the build fails, the service tries again after 24 hours. See [A build fails or hangs](OPERATIONS.md#a-build-fails-or-hangs) for the log and for how to try again at once.
+
 When the image is built, the service tests it in a VM and then fills the pool:
 
 ```

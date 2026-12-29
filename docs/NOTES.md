@@ -114,6 +114,11 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 - **Time to online.** 33 to 37 seconds on x64 and 35 to 46 seconds on arm64, with two VMs starting at once. The longest times are right after the host boots.
 - **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Another time, two jobs started 80 to 110 seconds after they were created, also with idle runners. Compare the times of the run and the job (`created_at`, `started_at`) before looking for the cause on the host.
 
+## Installation
+
+- **Rehearsal in a VM.** On 2026-12-29, the commands of INSTALL.md were run one by one in a new Ubuntu 26.04 x64 VM, with the `.deb` from CI, a token and the minimal image, up to the sample job. The sections on another `data_dir`, on changing the VMs' network and on removing kvm-runners were run there too. This doesn't replace the test on real hosts of both architectures.
+- **Builds in nested VMs can fail at random.** That VM ran in WSL2, so the build VM was the third level. One build failed because `dpkg` got wrong data from a package that `apt` had just checked. The same build worked the next time. It has never happened on the hosts.
+
 ## Updates and rollouts
 
 Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
