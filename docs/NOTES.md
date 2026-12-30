@@ -112,7 +112,9 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 - **Two more reasons to act** that the plan doesn't list: a runner that was online but hasn't been for `vm.register_timeout` (for example because the guest hangs while it shuts down), and more VMs than `size` after the pool was made smaller.
 - **A VM that hangs during a job** takes up its place in the pool for about 20 minutes. After a kernel panic, GitHub gave up on the job and deleted the runner after 10 minutes. The service destroyed the VM `vm.register_timeout` later (10 minutes by default). A shorter wait could end running jobs if GitHub's list of runners is wrong for a moment. If the VM is gone, as after a crash of QEMU, the pool starts a new one at once.
 - **A job that uses up the memory.** The kernel kills one of the job's processes. With systemd's default `OOMPolicy=stop`, that stopped `runner-bootstrap.service` with the runner, and the job ended with "The runner has received a shutdown signal". With `OOMPolicy=continue`, only the step fails, or not even that if the script handles it (compared with both images on x64).
-- **A job that floods the console.** Every character written to `/dev/console` makes the VM leave the CPU at least once, so 54 MB took 18 to 33 minutes. In one of four such jobs, the guest kernel reported a soft lockup in its serial driver (x64), the VM's network stopped, and GitHub gave up on the job. The host is safe: the VM uses no more than its own CPUs, and `console.log` stops growing at its limit. Normal jobs write to GitHub's log, not to the console, which needs root.
+- **A job that floods the console.** Every character written to `/dev/console` makes the VM leave the CPU at least once, so 54 MB took about 27 minutes on x64 and 13 on arm64. On x64, this can block a CPU of the VM for so long that the guest kernel reports a soft lockup. Two of three VMs with a lockup got through it, but the network of the third stopped, and GitHub gave up on the job. The host is safe: the VM uses no more than its own CPUs, and `console.log` stops growing at its limit. Normal jobs write to GitHub's log, not to the console, which needs root.
+- **An outage of GitHub.** With the service's traffic to GitHub dropped for 15 minutes, running jobs went on and no VM was destroyed. VMs that ended weren't replaced. Both hosts had started new VMs 10 seconds after the outage. To test this, use a firewall rule: a changed name in `/etc/hosts` has no effect while the service keeps its connection open.
+- **A reboot of the host without draining the pools.** The running jobs fail at once, and their VMs are cleaned up after the start. New runners were online less than a minute after the service started. If a VM hangs, Ubuntu's `libvirt-guests` waits 2 minutes for it before the host goes down.
 - **Failed starts.** If a VM can't be started at all, the pool waits 10 seconds before the next try, then twice as long each time, up to 5 minutes. Every try creates a runner on GitHub, so trying in every pass would use up the rate limit.
 - **Time to online.** 33 to 37 seconds on x64 and 35 to 46 seconds on arm64, with two VMs starting at once. The longest times are right after the host boots.
 - **Delays on GitHub's side.** A dispatched run once waited 8 minutes until GitHub created its job, while two runners were idle. Another time, two jobs started 80 to 110 seconds after they were created, also with idle runners. Compare the times of the run and the job (`created_at`, `started_at`) before looking for the cause on the host.
@@ -138,6 +140,22 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 - **Images in use.** Before an old image is deleted, libvirt is asked which files the disks of running VMs are based on. `qemu-img info` can't tell: libvirt gives the disk of a running VM to QEMU's user with the mode 0600, so the service can't read it.
 - **Late jobs.** Three more runs that were dispatched during that test stayed `queued`, with an empty list of jobs, so no runner could take them. GitHub created the jobs 43 to 44 minutes later, and all of them passed. A run can wait that long without anything being wrong on the host.
 - **Switching the image as jobs arrive.** 12 times on each host, two jobs were dispatched and the active image was switched 0 to 4 seconds later. All 48 jobs passed. Five idle VMs were drained in that time. GitHub never had to refuse the removal of a runner that had just got a job, so that case is only covered by the check of its API above and by the unit tests.
+
+## Soak test
+
+Run on 2026-12-29 and 2026-12-30 for 24 hours, with a pool of 2 VMs on each host. Of the 240 jobs per host, 48 were meant to cause trouble: jobs that fail, power off the VM, kill the runner, panic the kernel, use up the memory or flood the console.
+
+| | Core i5-6500T | Raspberry Pi 5 |
+|---|---|---|
+| Jobs that ran, each on its own VM | 240 | 240 |
+| Ordinary jobs that passed | 191 of 192 | 190 of 192 |
+| Folders, domains, overlays and runners left over | 0 | 0 |
+| Memory of the service, start and end | 32 and 35 MB | 46 and 48 MB |
+| Open files of the service, start and end | 18 and 19 | 19 and 19 |
+
+- **The three ordinary jobs that failed** ran while the hosts rebooted.
+- **What was done to the hosts in that time:** a restart and a `SIGKILL` of the service, a restart of libvirtd, a change of the active image and back, 15 minutes without GitHub, a reboot, a drain of 30 minutes and a restart of the firewall unit. The weekly check ran too and found nothing new.
+- **What it found:** `debug audit` reported VMs that were only waiting for GitHub, and a job that used up the memory lost its runner. Both are fixed.
 
 ## Firewall
 
