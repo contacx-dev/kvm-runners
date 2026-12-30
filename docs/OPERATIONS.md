@@ -310,6 +310,8 @@ If the host restarts without that, running jobs fail, and the service replaces a
 
 Install the new `.deb` as in [INSTALL.md](INSTALL.md#2-install-the-packages). The service restarts, and running VMs keep running. A build that is running starts again from the beginning.
 
+What runs inside the VMs is part of the image. If a new version of kvm-runners changes that, only images built after the update have the change, so your pools get it with the next upstream release.
+
 ### Removing kvm-runners
 
 1. Drain every pool, and wait until `kvm-runners status` shows no VMs.
