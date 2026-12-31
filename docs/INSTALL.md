@@ -34,6 +34,18 @@ The image lines that a host can run depend on its architecture:
 - 100 GB that are free when a build starts
 - what your jobs write, up to `disk_gb` for each VM
 
+Check how much is free:
+
+```sh
+df -h /var/lib
+```
+
+By default, the installer of Ubuntu Server gives `/` only part of the disk, such as 100 GB of 250 GB. The first build then doesn't start. This command gives `/` the rest:
+
+```sh
+sudo lvextend --resizefs --extents +100%FREE /dev/ubuntu-vg/ubuntu-lv
+```
+
 ## 2. Install the packages
 
 Packer builds the images. It comes from HashiCorp's own package repository:

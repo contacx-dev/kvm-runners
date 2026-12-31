@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::arch::HostArch;
 use crate::config::{Config, Report};
+use crate::disk::Space;
 use crate::hypervisor::libvirt;
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,8 @@ pub struct HostFacts {
     /// Why `/dev/kvm` can't be opened, if it can't.
     pub kvm_error: Option<String>,
     pub uplink_exists: bool,
+    /// Where `data_dir` is, or will be: the service creates it at its first start.
+    pub free_disk_gb: Option<u64>,
     /// From libvirt, or why the connection to it doesn't work.
     pub capacity: Result<Capacity, String>,
 }
@@ -62,6 +65,12 @@ impl HostFacts {
                 .err()
                 .map(|e| e.to_string()),
             uplink_exists,
+            free_disk_gb: config
+                .data_dir
+                .ancestors()
+                .find(|dir| dir.exists())
+                .and_then(|dir| Space::of(dir).ok())
+                .map(|space| space.available_gb()),
             capacity: libvirt::capacity(&config.libvirt.uri).map_err(|e| format!("{e:#}")),
         }
     }
@@ -105,6 +114,17 @@ pub fn check(config: &Config, facts: &HostFacts) -> Report {
         report.warn(format!(
             "egress.uplink is {uplink:?}, but this host has no such interface, so VMs will have \
              no internet. List the interfaces with `ip -br link`"
+        ));
+    }
+    // Only a warning: the pools keep running with the images they have.
+    let needed_gb = config.build.min_free_disk_gb;
+    if let Some(free_gb) = facts.free_disk_gb
+        && free_gb < needed_gb
+    {
+        report.warn(format!(
+            "{} has {free_gb} GB free, but an image build only starts with {needed_gb} GB \
+             (build.min_free_disk_gb). INSTALL.md says how to check and enlarge the disk",
+            config.data_dir.display()
         ));
     }
     match &facts.capacity {
@@ -155,6 +175,7 @@ mod tests {
             missing_firmware: Vec::new(),
             kvm_error: None,
             uplink_exists: true,
+            free_disk_gb: Some(100),
             capacity: Ok(Capacity {
                 cpus: 24,
                 memory_mb: 81920,
@@ -197,6 +218,20 @@ mod tests {
         let mut config = example();
         config.egress.internet_only = false;
         assert!(check(&config, &facts).warnings.is_empty());
+    }
+
+    /// Ubuntu's installer gives `/` only 100 GB of a larger disk by default.
+    #[test]
+    fn too_little_disk_space_is_a_warning() {
+        let facts = HostFacts {
+            free_disk_gb: Some(85),
+            ..healthy()
+        };
+        let report = check(&example(), &facts);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("85 GB free"));
+        assert!(report.warnings[0].contains("100 GB"));
     }
 
     /// The example needs 4 × 4 + 8 CPUs and 4 × 16384 + 16384 MB.
