@@ -1,12 +1,12 @@
 name: Release
 
-# A version tag publishes a release. Without one, this only builds and installs
-# the packages, to test that.
+# A tag with just the version number, such as 1.2.3, publishes a release.
+# Without one, this only builds and installs the packages, to test that.
 on:
   push:
     branches: [main]
     paths: [.github/workflows/release.yml, Cargo.toml, "packaging/**"]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           fi
