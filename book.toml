@@ -1,0 +1,15 @@
+# The website, built from docs/ with mdBook. To see it locally: mdbook serve --open
+[book]
+title = "kvm-runners"
+description = "GitHub Actions jobs on your own server, each in a fresh virtual machine"
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+site-url = "/kvm-runners/"
+git-repository-url = "https://github.com/contacx-dev/kvm-runners"
+edit-url-template = "https://github.com/contacx-dev/kvm-runners/edit/main/{path}"

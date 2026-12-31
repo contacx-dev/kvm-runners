@@ -1,3 +1,5 @@
+<!-- The website starts with the part between the anchors, see docs/index.md -->
+<!-- ANCHOR: intro -->
 # kvm-runners
 
 Runs GitHub Actions jobs on your own server, each in a fresh virtual machine with the same tools as GitHub's hosted runners.
@@ -21,6 +23,8 @@ It works for an organization or for a single repository, also one on a personal 
 |---|---|
 | x64 | `ubuntu24`, `ubuntu26` |
 | arm64 | `ubuntu24-arm64`, `ubuntu26-arm64` |
+
+<!-- ANCHOR_END: intro -->
 
 ## Getting started
 
