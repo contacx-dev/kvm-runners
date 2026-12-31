@@ -41,7 +41,7 @@ Checked on 2026-12-29 with Packer 1.16.3, the qemu plugin 1.1.8 and QEMU 10.2.1.
 - **VNC.** The plugin starts a VNC server on localhost even with `disable_vnc = true`. The template passes `-vnc none`.
 - **SSH port.** By default, the plugin forwards the build VM's SSH port from all of the host's addresses. The template forwards it from `127.0.0.1` only.
 - **Packer's files.** Every Packer command, `packer version` included, writes to its config folder. The service sets that folder, the plugin folder and the cache to folders under `data_dir`.
-- **arm64 interrupt controller.** QEMU needs no `gic-version` option for a build VM on a Raspberry Pi 5, which has a GICv2. Not checked on a host with a GICv3 yet.
+- **arm64 interrupt controller.** QEMU needs no `gic-version` option for a build VM on a Raspberry Pi 5, which has a GICv2. Nor does it on an emulated host with a GICv3 only, where libvirt also picks the GICv3 for the runner VMs.
 - **Minimal profile.** It uses no upstream files, so it doesn't download the upstream source. It still records the release's tag and commit.
 
 ### What the full profile changes in the upstream files
@@ -121,8 +121,22 @@ Checked on 2026-12-29 with the minimal images and pools of 2 VMs, on both hosts.
 
 ## Installation
 
-- **Rehearsal in a VM.** On 2026-12-29, the commands of INSTALL.md were run one by one in a new Ubuntu 26.04 x64 VM, with the `.deb` from CI, a token and the minimal image, up to the sample job. The sections on another `data_dir`, on changing the VMs' network and on removing kvm-runners were run there too. This doesn't replace the test on real hosts of both architectures.
-- **Builds in nested VMs can fail at random.** That VM ran in WSL2, so the build VM was the third level. One build failed because `dpkg` got wrong data from a package that `apt` had just checked. The same build worked the next time. It has never happened on the hosts.
+INSTALL.md was followed step by step on a fresh Ubuntu 26.04 host of each architecture on 2026-12-31, with the `.deb` of the test release `v0.1.0-rc.1`, up to the sample job. Both hosts were VMs, and everything passed after one fix to the guide.
+
+| | x64 | arm64 |
+|---|---|---|
+| The host | A VM on the Core i5-6500T, 4 CPUs, 13 GB, installed from the ISO of Ubuntu Server with its default disk layout | A machine emulated by QEMU (`neoverse-n1`, GICv3) on a PC, from Ubuntu's cloud image |
+| Runners | Organization, GitHub App | Repository, token |
+| Image | `ubuntu24`, full | `ubuntu24-arm64`, minimal |
+| Build time | 1 h 38 min, 511 of upstream's tests passed | 39 min |
+| Time to online | 63 s, two VMs at once | 10 min |
+
+- **What it found.** By default, the installer of Ubuntu Server gives `/` only 100 GB of a larger disk. The first build needs 100 GB free, so it didn't start, and the next try was a day away. INSTALL.md now says how to check and enlarge the disk, and `config validate --host` warns about it.
+- **More checks.** On x64, the check of all tools in the full image and the egress check passed too. On arm64, the steps to remove kvm-runners left nothing behind.
+- **An emulated arm64 host.** A Raspberry Pi 5 can't run nested VMs (`KVM_CAP_ARM_EL2` is 0). QEMU can emulate a CPU that does: `-machine virt,virtualization=on,gic-version=3 -cpu neoverse-n1`. It's about 15 times slower than the Pi, so `vm.register_timeout` and `rollout.canary_timeout` were 30 minutes there.
+- **What VMs don't show.** Firmware settings and real hardware. Both test hosts have run the service since 2026-12-29, though they were set up while it was being written.
+- **An earlier rehearsal** on 2026-12-29, in an x64 VM, also covered the sections on another `data_dir`, on changing the VMs' network and on removing kvm-runners.
+- **Builds in nested VMs can fail at random.** The VM of the earlier rehearsal ran in WSL2, so the build VM was the third level. One build failed because `dpkg` got wrong data from a package that `apt` had just checked. The same build worked the next time. It has never happened on the hosts, or in the full build one level down.
 
 ## Updates and rollouts
 
